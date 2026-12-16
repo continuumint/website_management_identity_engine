@@ -21,7 +21,7 @@ from silvaengine_connections.exceptions import ConnectionError as PoolConnection
 from .authorizer import verified_claims
 from .handlers.config import Config
 from .models.exceptions import BusinessModuleError
-from .schema import Query, type_class
+from .schema import Mutations, Query, type_class
 
 logger = logging.getLogger(__name__)
 
@@ -273,9 +273,8 @@ class IdentityEngine(Graphql):
     def build_graphql_schema(cls) -> Schema:
         """构建 GraphQL Schema（类级缓存）。
 
-        聚合 ``Query`` 和 ``type_class()`` 返回的所有类型，
-        构建完整的 graphene Schema 实例。第一个 mutation 落地前没有
-        mutation 根类型。
+        聚合 ``Query``、``Mutations`` 与 ``type_class()`` 返回的类型，
+        构建完整的 graphene Schema 实例（类级缓存，类型系统静态）。
 
         Returns:
             graphene Schema 实例。
@@ -283,6 +282,7 @@ class IdentityEngine(Graphql):
         if cls._schema_cache is None:
             cls._schema_cache = Schema(
                 query=Query,
+                mutation=Mutations,
                 types=type_class(),
             )
         return cls._schema_cache

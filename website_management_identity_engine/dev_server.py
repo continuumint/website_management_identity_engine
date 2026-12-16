@@ -3,11 +3,13 @@
 
 Run from the project folder with the local services configured::
 
-    set WMI_DATABASE_URL=postgresql://wme:wme-local@127.0.0.1:5432/wmi
-    set WMI_JWT_SECRET=<local signing key>
-    set WMI_REDIS_URL=redis://127.0.0.1:6399/0
+    set WMI_DATABASE_URL=<the database the compose stack runs>
+    set WMI_JWT_SECRET=<the signing key shared with the gateway>
+    set WMI_REDIS_URL=<the Redis the compose stack runs>
     set WMI_INITIALIZE_TABLES=1
     python -m website_management_identity_engine.dev_server --port 3199
+
+The values come from ``docker-website-management-gateway/.env``.
 
 Routes:
 
@@ -74,10 +76,8 @@ def read_settings(env: Mapping[str, str]) -> Dict[str, Any]:
     missing = [name for name in REQUIRED_ENV if not env.get(name)]
     if missing:
         raise SystemExit(
-            "Missing environment variables: %s. Local values: "
-            "WMI_DATABASE_URL=postgresql://wme:wme-local@127.0.0.1:5432/wmi, "
-            "WMI_JWT_SECRET=<any local signing key>, "
-            "WMI_REDIS_URL=redis://127.0.0.1:6399/0" % ", ".join(missing)
+            "Missing environment variables: %s. Set them from "
+            "docker-website-management-gateway/.env" % ", ".join(missing)
         )
     return {
         "db_backend": "postgresql",
