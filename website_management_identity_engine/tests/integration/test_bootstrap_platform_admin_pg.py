@@ -7,6 +7,7 @@ import pathlib
 import subprocess
 import sys
 import uuid
+from datetime import datetime, timedelta, timezone
 
 import pytest
 from silvaengine_connections import ConnectionPoolManager
@@ -186,6 +187,19 @@ def test_deactivated_assignment_does_not_count_as_platform_admin(clean_tables, w
             text("UPDATE tenant_perm_user_role SET valid_to = now() - interval '1 day' WHERE user_id = :user_id"),
             {"user_id": str(past)},
         )
+
+    result = run_script(wmi_settings, "--email", "root@example.test", "--display-name", "Root")
+
+    assert result.returncode == 0, result.stderr
+    assert counts() == (2, 2)
+
+
+def test_assignment_that_has_not_started_does_not_count_as_platform_admin(clean_tables, wmi_settings):
+    future = uuid.uuid4()
+    insert_user(future, "future-admin")
+    assign_platform_role(
+        future, valid_from=datetime.now(timezone.utc) + timedelta(days=1)
+    )
 
     result = run_script(wmi_settings, "--email", "root@example.test", "--display-name", "Root")
 

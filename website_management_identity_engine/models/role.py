@@ -14,7 +14,7 @@ import pendulum
 from silvaengine_connections import ConnectionPoolManager
 from sqlalchemy import text
 
-from ..utils.utils import _dump_json, _to_pg_array
+from ..utils.utils import _dump_json
 from .exceptions import PermValidationError, RoleAlreadyExistsError, generate_uuid
 
 logger = logging.getLogger(__name__)
@@ -114,8 +114,8 @@ class RoleRepository:
             "description": data.get("description"),
             "is_preset": data.get("is_preset", False),
             "assignable_user_scope": data.get("assignable_user_scope"),
-            "parent_role_ids": _to_pg_array(parent_role_ids),
-            "mutex_role_ids": _to_pg_array(mutex_role_ids),
+            "parent_role_ids": parent_role_ids,
+            "mutex_role_ids": mutex_role_ids,
             "data_scope": data.get("data_scope", "SELF"),
             "data_scope_expr": _dump_json(data.get("data_scope_expr")),
             "max_members": data.get("max_members", 0),
@@ -123,7 +123,7 @@ class RoleRepository:
             "valid_to": data.get("valid_to"),
             "status": data.get("status", "DRAFT"),
             "version": 1,
-            "tags": _to_pg_array(data.get("tags", [])) if data.get("tags") else "{}",
+            "tags": data.get("tags") or [],
             "priority": data.get("priority", 50),
             "ext_info": _dump_json(data.get("ext_info", {}))
             if data.get("ext_info")

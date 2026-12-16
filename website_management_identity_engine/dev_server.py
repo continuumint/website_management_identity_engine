@@ -23,10 +23,16 @@ Routes:
 - ``POST /verify``: the ``Authorization`` and ``Part-Id`` headers and the
   GraphQL query in the JSON body; answers 200 with the checker's claims of
   plan §7 including their ``proof``, 401 or 403.
+
+The harness listens on loopback only and answers 403 to a ``Host`` header
+that names another machine. A POST body must be ``application/json``, at most
+1 MiB (413 over that), and a request whose client stops sending is closed
+after 10 seconds.
 """
 from __future__ import annotations
 
 import argparse
+import ipaddress
 import json
 import logging
 import os
@@ -36,12 +42,31 @@ from typing import Any, Dict, Mapping, Optional, Tuple
 from .authorizer import IdentityAuthorizer, build_proxy_event
 from .exceptions import AuthenticationError
 from .handlers.config import Config, redis_setting
-from .main import dispatch_graphql
+from .main import INTERNAL_ERROR, dispatch_graphql, log_internal_error
 
 logger = logging.getLogger("wmi.dev_server")
 
 REQUIRED_ENV = ("WMI_DATABASE_URL", "WMI_JWT_SECRET", "WMI_REDIS_URL")
 DEFAULT_ENDPOINT_ID = "wmi-local"
+LOOPBACK_HOST = "127.0.0.1"
+MAX_BODY_BYTES = 1024 * 1024
+HANDLER_TIMEOUT_SECONDS = 10
+
+
+def is_loopback_host(value: Optional[str]) -> bool:
+    """True when a ``Host`` header names this machine: ``localhost``, an
+    address of 127.0.0.0/8 or ``::1``, each with or without a port."""
+    host = (value or "").strip().lower()
+    if host.startswith("[") and "]" in host:
+        host = host[1 : host.index("]")]
+    else:
+        host = host.rsplit(":", 1)[0]
+    if host == "localhost":
+        return True
+    try:
+        return ipaddress.ip_address(host).is_loopback
+    except ValueError:
+        return False
 
 
 def read_settings(env: Mapping[str, str]) -> Dict[str, Any]:
@@ -102,8 +127,8 @@ def handle_graphql(
     try:
         response = dispatch_graphql(**_dispatch_params(request_body, part_id, user))
     except Exception as exc:  # transport-level failure: never a resolver result
-        logger.exception("dispatch_graphql failed")
-        return 500, {"errors": [{"message": str(exc)}]}
+        log_internal_error("dispatch_graphql failed", exc, logger)
+        return 500, {"errors": [{"message": INTERNAL_ERROR}]}
 
     status = response.get("statusCode") if isinstance(response, dict) else None
     body = response.get("body") if isinstance(response, dict) else response
@@ -134,19 +159,57 @@ def check_request(event: Dict[str, Any]) -> Tuple[int, Any]:
 
 
 class Handler(BaseHTTPRequestHandler):
+    #: A client that stops sending is disconnected after this many seconds.
+    timeout = HANDLER_TIMEOUT_SECONDS
+
+    def _refused_by_host(self) -> bool:
+        if is_loopback_host(self.headers.get("Host")):
+            return False
+        self._send(403, {"errors": [{"message": "Host must name this machine"}]})
+        return True
+
     def do_GET(self) -> None:
+        if self._refused_by_host():
+            return
         if self.path.rstrip("/") != "/health":
             self._send(404, {"errors": [{"message": "unknown path"}]})
             return
         self._send(200, {"status": "ok", "service": "website_management_identity_engine"})
 
+    def _content_length(self) -> Optional[int]:
+        """The body length to read, or ``None`` after answering 400 for a header
+        that is not a non-negative integer."""
+        raw = self.headers.get("Content-Length")
+        if raw is None:
+            return 0
+        try:
+            length = int(raw)
+        except ValueError:
+            length = -1
+        if length < 0:
+            self._send(
+                400, {"errors": [{"message": "Content-Length must be a non-negative integer"}]}
+            )
+            return None
+        return length
+
     def do_POST(self) -> None:
+        if self._refused_by_host():
+            return
         path = self.path.rstrip("/")
         if path not in ("/graphql", "/verify"):
             self._send(404, {"errors": [{"message": "unknown path"}]})
             return
+        if self.headers.get_content_type() != "application/json":
+            self._send(415, {"errors": [{"message": "Content-Type must be application/json"}]})
+            return
+        length = self._content_length()
+        if length is None:
+            return
+        if length > MAX_BODY_BYTES:
+            self._send(413, {"errors": [{"message": "request body exceeds 1 MiB"}]})
+            return
         try:
-            length = int(self.headers.get("Content-Length") or 0)
             raw_body = self.rfile.read(length).decode("utf-8") if length else ""
             request_body = json.loads(raw_body or "{}")
         except (UnicodeDecodeError, ValueError):
@@ -183,19 +246,19 @@ class Handler(BaseHTTPRequestHandler):
         logger.info("%s %s", self.command, self.path)
 
 
-def make_server(host: str = "127.0.0.1", port: int = 0) -> ThreadingHTTPServer:
-    """Bind the harness; port 0 picks a free port (for in-process tests)."""
-    server = ThreadingHTTPServer((host, port), Handler)
+def make_server(port: int = 0) -> ThreadingHTTPServer:
+    """Bind the harness to loopback; port 0 picks a free port (for in-process tests)."""
+    server = ThreadingHTTPServer((LOOPBACK_HOST, port), Handler)
     server.daemon_threads = True
     return server
 
 
-def serve(host: str, port: int, env: Mapping[str, str] = os.environ) -> None:
+def serve(port: int, env: Mapping[str, str] = os.environ) -> None:
     configure(env)
-    server = make_server(host, port)
+    server = make_server(port)
     logger.info(
         "wmi dev harness listening on http://%s:%d (POST /graphql, POST /verify, GET /health)",
-        host,
+        LOOPBACK_HOST,
         server.server_address[1],
     )
     try:
@@ -209,12 +272,11 @@ def serve(host: str, port: int, env: Mapping[str, str] = os.environ) -> None:
 def main() -> None:
     logging.basicConfig(level=logging.INFO)
     parser = argparse.ArgumentParser(
-        description="Local HTTP harness for the identity module's GraphQL dispatch",
+        description="Local HTTP harness for the identity module's GraphQL dispatch (loopback only)",
     )
-    parser.add_argument("--host", default="127.0.0.1")
     parser.add_argument("--port", type=int, default=3199)
     args = parser.parse_args()
-    serve(args.host, args.port)
+    serve(args.port)
 
 
 if __name__ == "__main__":

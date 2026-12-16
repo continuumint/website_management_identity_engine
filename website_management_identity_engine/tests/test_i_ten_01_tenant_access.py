@@ -1,5 +1,6 @@
 # -*- coding: utf-8 -*-
-"""I-TEN-01: a tenant admin cannot enter another tenant; an account without a membership or a platform role is refused."""
+"""I-TEN-01: a tenant admin cannot enter another tenant; an account without a
+membership or a platform role sees no tenant and may not name one."""
 from __future__ import annotations
 
 import uuid
@@ -8,6 +9,7 @@ import pytest
 
 from website_management_identity_engine.tests.conftest import (
     assign_platform_role,
+    checked_claims,
     insert_membership,
     insert_session,
     insert_tenant,
@@ -41,7 +43,7 @@ def test_i_ten_01_tenant_admin_sending_the_part_id_of_another_tenant_is_refused(
     assert type(refused.value) is PermissionError
 
 
-def test_i_ten_01_account_without_membership_or_platform_role_is_refused(
+def test_i_ten_01_account_without_membership_or_platform_role_sees_no_tenant(
     clean_tables, authorizer
 ):
     user_id, session_id, tenant_id = uuid.uuid4(), uuid.uuid4(), uuid.uuid4()
@@ -50,9 +52,18 @@ def test_i_ten_01_account_without_membership_or_platform_role_is_refused(
     insert_session(user_id, session_id)
     token = signed_token(user_id, session_id)
 
-    with pytest.raises(PermissionError, match="no usable tenant membership"):
+    claims = checked_claims(
         authorizer.verify_permission(proxy_event(token=token, query=ME), None)
+    )
 
+    assert claims == {
+        "user_id": str(user_id),
+        "sub": str(user_id),
+        "is_admin": False,
+        "roles": [],
+        "session_id": str(session_id),
+        "username": "memberless",
+    }
     with pytest.raises(PermissionError, match="may not enter this tenant"):
         authorizer.verify_permission(
             proxy_event(token=token, part_id=str(tenant_id), query=ME), None
@@ -106,8 +117,9 @@ def test_i_ten_01_suspended_membership_or_inactive_tenant_is_not_usable(clean_ta
     insert_membership(user_id, inactive_tenant_id)
     token = signed_token(user_id, session_id)
 
-    with pytest.raises(PermissionError, match="no usable tenant membership"):
-        authorizer.verify_permission(proxy_event(token=token, query=ME), None)
+    claims = checked_claims(authorizer.verify_permission(proxy_event(token=token, query=ME), None))
+    assert "tenant_id" not in claims
+    assert claims["roles"] == []
 
     for tenant_id in (suspended_tenant_id, inactive_tenant_id):
         with pytest.raises(PermissionError, match="may not enter this tenant"):

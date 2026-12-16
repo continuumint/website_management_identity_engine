@@ -91,12 +91,13 @@ WHERE m.user_id = CAST(:user_id AS UUID)
 """
 
 # 账户当前持有的平台角色：code 为 platform:super_admin、tenant 列为空、角色状态 ACTIVE、
-# 分配的有效期未结束。
+# 分配已开始（valid_from 为空或不晚于当前）且有效期未结束。
 SQL_PLATFORM_ROLES = """
 SELECT r.id, r.code, r.name, r.tenant_id, r.status
 FROM tenant_perm_role r
 JOIN tenant_perm_user_role ur ON ur.role_id = r.id
 WHERE ur.user_id = CAST(:user_id AS UUID)
+  AND (ur.valid_from IS NULL OR ur.valid_from <= NOW())
   AND (ur.valid_to IS NULL OR ur.valid_to > NOW())
   AND r.code = :code
   AND r.tenant_id IS NULL
@@ -186,7 +187,7 @@ def load_platform_roles(user_id: str) -> List[Dict[str, Any]]:
     """账户当前持有的平台角色行（``id``、``code``、``name``、``tenant_id``、``status``）。
 
     一条 SQL：角色 code 为 ``platform:super_admin``、tenant 列为空、角色状态 ACTIVE、
-    分配的有效期未结束。每次调用读库，不使用缓存。
+    分配已开始且有效期未结束。每次调用读库，不使用缓存。
     """
     with ConnectionPoolManager().connection(POOL) as conn:
         rows = (
@@ -248,8 +249,9 @@ class IdentityAuthorizer:
             raise
         except Exception as e:
             self.logger.warning("verify_permission error: %s", e, exc_info=True)
-            # 未知异常视为认证失败（401），而非授权失败（403）
-            raise AuthenticationError(f"Authentication failed: {e}") from e
+            # 未知异常视为认证失败（401）而非授权失败（403）；客户端只得到固定文本，
+            # 异常内容（可能含 SQL 与参数值）只留在上面的服务端日志里。
+            raise AuthenticationError("Authentication failed") from e
 
     # ------------------------------------------------------------------
     # 内部方法
@@ -429,11 +431,12 @@ class IdentityAuthorizer:
         关系且恰有一个可用成员关系时取之。
 
         Returns:
-            所选租户 UUID；平台管理员无头且无可用成员关系时为 None（平台级）。
+            所选租户 UUID。没有可用成员关系的账户（平台管理员或普通账户）为
+            None（plan §6：无平台角色也无成员关系的账户可以登录，看不到租户）。
 
         Raises:
-            PermissionError: ``Part-Id`` 非 UUID；或无平台角色且无可用成员关系；
-                非平台管理员发送的 ``Part-Id`` 不是其 ACTIVE 成员关系的租户。
+            PermissionError: ``Part-Id`` 非 UUID；或非平台管理员发送的 ``Part-Id``
+                不是其 ACTIVE 成员关系的租户。
         """
         raw = ""
         for key, value in (event.get("headers") or {}).items():
@@ -453,14 +456,10 @@ class IdentityAuthorizer:
         usable = [m for m in memberships if m.get("usable")]
         primary = next((m for m in memberships if m.get("is_primary")), None)
         if primary is not None:
-            tenant_id = _as_uuid(primary.get("tenant_id")) if primary.get("usable") else None
-        elif len(usable) == 1:
-            tenant_id = _as_uuid(usable[0].get("tenant_id"))
-        else:
-            tenant_id = None
-        if tenant_id is None and not is_admin:
-            raise PermissionError("Caller holds no usable tenant membership")
-        return tenant_id
+            return _as_uuid(primary.get("tenant_id")) if primary.get("usable") else None
+        if len(usable) == 1:
+            return _as_uuid(usable[0].get("tenant_id"))
+        return None
 
     @staticmethod
     def _holds_active_membership(user_id: str, tenant_id: str) -> bool:

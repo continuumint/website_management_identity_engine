@@ -29,6 +29,7 @@ import uuid
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parents[1]))
 
 from sqlalchemy import create_engine, text  # noqa: E402
+from sqlalchemy.exc import DBAPIError  # noqa: E402
 
 from website_management_identity_engine.handlers.config import (  # noqa: E402
     Config,
@@ -131,13 +132,17 @@ def main() -> int:
     logger = logging.getLogger("website_management_identity_engine.bootstrap")
     logger.addHandler(logging.NullHandler())
     logger.propagate = False
-    Config.initialize(
-        logger,
-        db_backend="postgresql",
-        database_url=values[ENV_DATABASE_URL],
-        jwt_secret=values[ENV_JWT_SECRET],
-        redis=redis_setting(values[ENV_REDIS_URL]),
-    )
+    try:
+        Config.initialize(
+            logger,
+            db_backend="postgresql",
+            database_url=values[ENV_DATABASE_URL],
+            jwt_secret=values[ENV_JWT_SECRET],
+            redis=redis_setting(values[ENV_REDIS_URL]),
+        )
+    except (ValueError, RuntimeError, DBAPIError) as error:
+        print(f"error: {error}; nothing changed", file=sys.stderr)
+        return 2
 
     email = args.email.strip()
     local, at, _ = email.partition("@")

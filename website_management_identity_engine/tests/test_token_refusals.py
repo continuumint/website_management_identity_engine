@@ -3,12 +3,15 @@
 from __future__ import annotations
 
 import json
+import logging
 import uuid
 from datetime import datetime, timedelta, timezone
 
 import jwt
 import pytest
+from sqlalchemy.exc import OperationalError
 
+from website_management_identity_engine.authorizer import IdentityAuthorizer
 from website_management_identity_engine.exceptions import AuthenticationError
 from website_management_identity_engine.handlers.config import Config
 from website_management_identity_engine.tests.conftest import (
@@ -114,6 +117,25 @@ def test_token_for_a_missing_account_is_refused(clean_tables, authorizer):
 def test_garbage_token_is_refused(clean_tables, authorizer):
     with pytest.raises(AuthenticationError, match="Invalid token"):
         authorizer.verify_permission(proxy_event(token="not-a-token"), None)
+
+
+def test_unexpected_error_is_refused_with_the_fixed_text_only(clean_tables, authorizer, caplog, monkeypatch):
+    def failing_account_lookup(user_id: str):
+        raise OperationalError(
+            "SELECT password_hash FROM tenant_user WHERE id = %(id)s",
+            {"id": "PARAM-VALUE-42"},
+            RuntimeError("driver detail"),
+        )
+
+    monkeypatch.setattr(IdentityAuthorizer, "_load_account", staticmethod(failing_account_lookup))
+    caplog.set_level(logging.WARNING)
+    user_id, session_id = _account()
+
+    with pytest.raises(AuthenticationError) as refused:
+        authorizer.verify_permission(proxy_event(token=signed_token(user_id, session_id)), None)
+
+    assert str(refused.value) == "Authentication failed"
+    assert "driver detail" in caplog.text
 
 
 @pytest.mark.parametrize(

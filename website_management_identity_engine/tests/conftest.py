@@ -44,6 +44,16 @@ LOCAL_VALUES = {
     "WMI_REDIS_URL": "redis://127.0.0.1:6399/0",
 }
 
+#: The database the tests may empty, and the variable that names another one.
+LOCAL_DATABASE = "wmi"
+ALLOW_DATABASE_VARIABLE = "WMI_TEST_ALLOW_DATABASE"
+
+
+def truncate_allowed(database: str, allow_variable: str | None) -> bool:
+    """True when the current database is the local ``wmi`` or is named by
+    ``WMI_TEST_ALLOW_DATABASE``; the tests empty their tables only then."""
+    return database == LOCAL_DATABASE or bool(allow_variable) and database == allow_variable
+
 
 @pytest.fixture(scope="session")
 def wmi_settings() -> dict:
@@ -85,7 +95,20 @@ def wmi_config(wmi_settings: dict) -> None:
 
 @pytest.fixture
 def clean_tables(wmi_config) -> None:
-    """Empty the eleven tables, then run the seed again."""
+    """Empty the eleven tables, then run the seed again.
+
+    The tables are emptied only in the local ``wmi`` database, or in the one
+    ``WMI_TEST_ALLOW_DATABASE`` names; on any other database the test fails.
+    """
+    with ConnectionPoolManager().connection("postgres_main") as conn:
+        database = conn.execute(text("SELECT current_database() AS name")).mappings().first()["name"]
+    allowed = os.environ.get(ALLOW_DATABASE_VARIABLE)
+    if not truncate_allowed(database, allowed):
+        pytest.fail(
+            f"refusing to empty the tables of database {database!r}: the tests empty "
+            f"tables only in {LOCAL_DATABASE!r}, or in the database named by "
+            f"{ALLOW_DATABASE_VARIABLE}"
+        )
     with ConnectionPoolManager().connection("postgres_main") as conn:
         conn.execute(text("TRUNCATE TABLE " + ", ".join(ALL_TABLES)))
     seed_platform_role()
@@ -137,18 +160,22 @@ def insert_user(
         )
 
 
-def assign_platform_role(user_id: uuid.UUID) -> None:
+def assign_platform_role(
+    user_id: uuid.UUID,
+    valid_from: datetime | None = None,
+    valid_to: datetime | None = None,
+) -> None:
     with ConnectionPoolManager().connection("postgres_main") as conn:
         conn.execute(
             text(
                 """
-                INSERT INTO tenant_perm_user_role (user_id, role_id)
-                SELECT CAST(:user_id AS UUID), r.id
+                INSERT INTO tenant_perm_user_role (user_id, role_id, valid_from, valid_to)
+                SELECT CAST(:user_id AS UUID), r.id, :valid_from, :valid_to
                 FROM tenant_perm_role r
                 WHERE r.code = 'platform:super_admin'
                 """
             ),
-            {"user_id": str(user_id)},
+            {"user_id": str(user_id), "valid_from": valid_from, "valid_to": valid_to},
         )
 
 

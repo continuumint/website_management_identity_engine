@@ -8,7 +8,6 @@ enum UserStatusEnum {
   DISABLED
   DEACTIVATED
   PASSWORD_EXPIRED
-  PENDING_ERASURE
 }
 
 """
@@ -37,9 +36,6 @@ type UserType {
 
   """职位"""
   jobTitle: String
-
-  """所属租户 ID（空=系统平台级用户）"""
-  tenantId: ID
   mfaEnabled: Boolean!
   emailVerified: Boolean!
   lastLoginAt: DateTime
@@ -48,7 +44,7 @@ type UserType {
   updatedAt: DateTime!
   isDeleted: Boolean!
 
-  """用户角色列表（来自权限引擎）"""
+  """账户当前持有的平台角色 code（与令牌校验同一规则）"""
   roles: [String]
 }
 

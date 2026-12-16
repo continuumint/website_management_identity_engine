@@ -3,7 +3,9 @@
 from __future__ import annotations
 
 import uuid
+from datetime import datetime, timedelta, timezone
 
+from website_management_identity_engine.queries.user_queries import resolve_me
 from website_management_identity_engine.tests.conftest import (
     assign_platform_role,
     insert_membership,
@@ -44,10 +46,32 @@ def test_me_returns_the_account_and_its_role_codes(clean_tables, authorizer):
     }
 
 
+def test_me_roles_do_not_list_an_assignment_that_has_not_started(clean_tables, authorizer):
+    user_id, session_id = uuid.uuid4(), uuid.uuid4()
+    insert_user(user_id, "platform.admin")
+    insert_session(user_id, session_id)
+    assign_platform_role(user_id, valid_from=datetime.now(timezone.utc) + timedelta(days=1))
+    user = _checked_user(authorizer, user_id, session_id)
+
+    me = graphql("query { me { id roles } }", {"user": user})["data"]["me"]
+
+    assert me == {"id": str(user_id), "roles": []}
+
+
 def test_me_is_null_without_a_signed_in_user(clean_tables):
     data = graphql(ME_QUERY)["data"]
 
     assert data == {"me": None}
+
+
+def test_me_ignores_an_operator_id_in_the_context(clean_tables):
+    user_id = uuid.uuid4()
+    insert_user(user_id, "named.by.operator")
+
+    class ContextOnly:
+        context = {"operator_id": str(user_id)}
+
+    assert resolve_me(ContextOnly()) is None
 
 
 def test_me_is_null_for_an_unknown_user_id(clean_tables):

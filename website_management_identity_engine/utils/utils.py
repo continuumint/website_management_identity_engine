@@ -235,6 +235,22 @@ CREATE TABLE IF NOT EXISTS tenant_tenant (
 )
 """
 
+# email 软删除唯一性：未删除用户 email 唯一。
+# partial index ``WHERE deleted_at IS NULL`` 允许软删除后 email 被重新注册。
+DDL_IDX_USER_EMAIL_ACTIVE_UNIQUE = """
+CREATE UNIQUE INDEX IF NOT EXISTS uq_tenant_user_email_active
+    ON tenant_user (email)
+    WHERE deleted_at IS NULL
+"""
+
+# 活跃行 username 唯一。DDL_TENANT_USER 的 UNIQUE (username, deleted_at)
+# 因 NULL 互异不拦截活跃行重名，此索引使活跃行重名被拒绝。
+DDL_IDX_USER_USERNAME_ACTIVE_UNIQUE = """
+CREATE UNIQUE INDEX IF NOT EXISTS uq_tenant_user_username_active
+    ON tenant_user (username)
+    WHERE deleted_at IS NULL
+"""
+
 # 登录流水按用户查询支撑索引（login_attempt SQL_FIND_BY_USER：
 # WHERE user_id ORDER BY created_at DESC，历史查询路径）
 DDL_IDX_LOGIN_ATTEMPT_PK_USER_CREATED = """
@@ -310,6 +326,8 @@ ALL_TABLES: Tuple[str, ...] = (
 
 ALL_DDL = [
     DDL_TENANT_USER,
+    DDL_IDX_USER_EMAIL_ACTIVE_UNIQUE,
+    DDL_IDX_USER_USERNAME_ACTIVE_UNIQUE,
     DDL_TENANT_USER_MFA,
     DDL_TENANT_USER_SESSION,
     DDL_TENANT_USER_LOGIN_ATTEMPT,
@@ -333,70 +351,6 @@ ALL_DDL = [
 
 
 # ---------------------------------------------------------------------------
-# 幂等迁移补丁（ALTER TABLE ADD COLUMN IF NOT EXISTS）
-# 用于对齐已有表结构与新 DDL（CREATE TABLE IF NOT EXISTS 不会修改已存在的表）
-# ---------------------------------------------------------------------------
-
-MIGRATION_ADD_SECURITY_LEVEL = """
-ALTER TABLE tenant_user
-    ADD COLUMN IF NOT EXISTS security_level INTEGER NOT NULL DEFAULT 0
-"""
-
-MIGRATION_ADD_PASSWORD_SALT = """
-ALTER TABLE tenant_user
-    ADD COLUMN IF NOT EXISTS password_salt VARCHAR(64) NULL
-"""
-
-MIGRATION_ADD_PASSWORD_ALGO = """
-ALTER TABLE tenant_user
-    ADD COLUMN IF NOT EXISTS password_algo VARCHAR(32) NULL DEFAULT 'ARGON2ID'
-"""
-
-MIGRATION_ADD_PASSWORD_CHANGED_AT = """
-ALTER TABLE tenant_user
-    ADD COLUMN IF NOT EXISTS password_changed_at TIMESTAMPTZ NULL
-"""
-
-MIGRATION_ADD_EMAIL_VERIFIED = """
-ALTER TABLE tenant_user
-    ADD COLUMN IF NOT EXISTS email_verified BOOLEAN NOT NULL DEFAULT FALSE
-"""
-
-MIGRATION_ADD_JOB_TITLE = """
-ALTER TABLE tenant_user
-    ADD COLUMN IF NOT EXISTS job_title VARCHAR(200) NULL
-"""
-
-# email 软删除唯一性：未删除用户 email 唯一。
-# ``CREATE UNIQUE INDEX IF NOT EXISTS`` 幂等，安全重复执行。
-# partial index ``WHERE deleted_at IS NULL`` 允许软删除后 email 被重新注册。
-MIGRATION_ADD_EMAIL_UNIQUE_INDEX = """
-CREATE UNIQUE INDEX IF NOT EXISTS uq_tenant_user_email_active
-    ON tenant_user (email)
-    WHERE deleted_at IS NULL
-"""
-
-# 活跃行 username 唯一。DDL_TENANT_USER 的 UNIQUE (username, deleted_at)
-# 因 NULL 互异不拦截活跃行重名，补录迁移使新部署与实库收敛。
-MIGRATION_ADD_USERNAME_UNIQUE_INDEX = """
-CREATE UNIQUE INDEX IF NOT EXISTS uq_tenant_user_username_active
-    ON tenant_user (username)
-    WHERE deleted_at IS NULL
-"""
-
-ALL_MIGRATIONS = [
-    MIGRATION_ADD_SECURITY_LEVEL,
-    MIGRATION_ADD_PASSWORD_SALT,
-    MIGRATION_ADD_PASSWORD_ALGO,
-    MIGRATION_ADD_PASSWORD_CHANGED_AT,
-    MIGRATION_ADD_EMAIL_VERIFIED,
-    MIGRATION_ADD_JOB_TITLE,
-    MIGRATION_ADD_EMAIL_UNIQUE_INDEX,
-    MIGRATION_ADD_USERNAME_UNIQUE_INDEX,
-]
-
-
-# ---------------------------------------------------------------------------
 # 平台角色种子（plan §5：tenant_perm_role 预置一行 platform:super_admin）
 # ---------------------------------------------------------------------------
 
@@ -414,9 +368,23 @@ PLATFORM_SUPER_ADMIN_ROLE: Dict[str, Any] = {
     "tenant_id": None,
 }
 
+# 一条收敛语句：插入种子行；同 code 的行已存在（软删除、停用或带租户）时
+# 把它恢复为可用。两个进程同时启动都成功，无需先查后插。
+SQL_SEED_PLATFORM_ROLE = """
+INSERT INTO tenant_perm_role (
+    code, name, description, is_preset, assignable_user_scope,
+    data_scope, status, tenant_id
+) VALUES (
+    :code, :name, :description, :is_preset, :assignable_user_scope,
+    :data_scope, :status, CAST(:tenant_id AS UUID)
+)
+ON CONFLICT (code) DO UPDATE
+SET status = 'ACTIVE', tenant_id = NULL, deleted_at = NULL
+"""
+
 
 def _execute_batch(conn, statements) -> None:
-    """单次往返执行多条幂等 SQL（DDL/迁移批处理）。
+    """单次往返执行多条幂等 SQL（DDL 批处理）。
 
     psycopg3 简单查询协议支持一次 execute 发送多条语句。
     批执行失败时回退逐条执行（全部语句幂等，安全）。
@@ -433,42 +401,30 @@ def _execute_batch(conn, statements) -> None:
 
 
 def initialize_tables() -> None:
-    """初始化身份管理模块的所有 PostgreSQL 表。
+    """初始化身份管理模块的所有 PostgreSQL 表：建表、索引与平台角色种子。
 
-    先执行 CREATE TABLE IF NOT EXISTS，再执行幂等迁移补丁
-    （ALTER TABLE 对齐列），确保已存在的表结构与新 DDL 对齐，
-    最后补建平台角色种子行。全部语句单次往返批量执行，失败回退逐条。
+    全部语句幂等，一次往返批量执行，批执行失败时回退逐条；
+    任一语句失败即抛错，调用方不吞掉。
     """
     with ConnectionPoolManager().connection(POOL) as conn:
         _execute_batch(conn, ALL_DDL)
-        _execute_batch(conn, ALL_MIGRATIONS)
     seed_platform_role()
     logger.info("身份管理模块表初始化完成。")
 
 
-def run_migrations() -> None:
-    """执行幂等迁移补丁（列级 ALTER / 唯一索引，均幂等安全）。
-
-    与 ``initialize_tables`` 解耦，便于在未开启建表标志时仍能对齐表结构，
-    避免代码引用新列但表结构滞后导致 UndefinedColumn 运行时错误。
-    """
-    with ConnectionPoolManager().connection(POOL) as conn:
-        _execute_batch(conn, ALL_MIGRATIONS)
-    logger.info("身份管理模块迁移补丁执行完成。")
-
-
 def seed_platform_role() -> None:
-    """补建平台超级管理员角色；已存在时不写入（plan §5 幂等种子）。"""
-    from ..models.role import RoleRepository
-
-    if RoleRepository.find_by_code(PLATFORM_SUPER_ADMIN_CODE) is not None:
-        return
-    RoleRepository.insert(dict(PLATFORM_SUPER_ADMIN_ROLE))
-    logger.info("资源自检: platform:super_admin 角色缺失，已自动补建")
+    """写入平台超级管理员角色；同 code 的行已存在时恢复为可用（plan §5 幂等种子）。"""
+    params = {key: PLATFORM_SUPER_ADMIN_ROLE[key] for key in (
+        "code", "name", "description", "is_preset", "assignable_user_scope",
+        "data_scope", "status", "tenant_id",
+    )}
+    with ConnectionPoolManager().connection(POOL) as conn:
+        conn.execute(text(SQL_SEED_PLATFORM_ROLE), params)
+    logger.info("平台角色 %s 已就位", PLATFORM_SUPER_ADMIN_CODE)
 
 
 # ---------------------------------------------------------------------------
-# JSON / PostgreSQL 数组工具
+# JSON 工具
 # ---------------------------------------------------------------------------
 
 
@@ -479,15 +435,3 @@ def _dump_json(value: Any) -> Optional[str]:
     if isinstance(value, str):
         return value
     return json.dumps(value, ensure_ascii=False, default=str)
-
-
-def _to_pg_array(value: Any) -> str:
-    """将 Python 列表转换为 PostgreSQL 数组字面量字符串（用于 UUID[] 等数组列）。
-
-    PostgreSQL 数组字面量格式: ``{elem1,elem2}`` 或空数组 ``{}``。
-    """
-    if not value:
-        return "{}"
-    if isinstance(value, str):
-        return value
-    return "{" + ",".join(str(v) for v in value) + "}"

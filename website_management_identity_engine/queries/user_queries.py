@@ -22,7 +22,7 @@ logger = logging.getLogger(__name__)
 
 def _get_user_id(info: Any) -> Optional[str]:
     """从 GraphQL context 读取当前用户 ID。"""
-    return info.context.get("user_id") or info.context.get("operator_id")
+    return info.context.get("user_id")
 
 
 # ---------------------------------------------------------------------------

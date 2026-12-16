@@ -8,9 +8,82 @@ from __future__ import annotations
 
 import logging
 from typing import Any, Dict
-from urllib.parse import urlparse
+from urllib.parse import unquote, urlparse
 
-from silvaengine_connections import ConnectionPoolManager
+from silvaengine_connections import ConnectionConfig, ConnectionPoolManager
+from sqlalchemy import text
+
+from ..utils.utils import PLATFORM_SUPER_ADMIN_CODE
+
+POOL = "postgres_main"
+DEFAULT_DATABASE_PORT = 5432
+
+
+def postgres_connection_settings(setting: Dict[str, Any]) -> Dict[str, Any]:
+    """The PostgreSQL ``host``, ``port``, ``database``, ``username`` and ``password``.
+
+    ``database_url`` names all of them; its user name and password are
+    percent-decoded, and a missing port means 5432. Without the URL the
+    ``db_host``, ``db_port``, ``db_user``, ``db_password`` and ``db_schema`` keys
+    are read, as in the reference.
+    """
+    url = setting.get("database_url")
+    if url:
+        parsed = urlparse(url)
+        if parsed.scheme not in ("postgresql", "postgres"):
+            raise ValueError(
+                f"database_url must start with postgresql://, not {parsed.scheme!r}://"
+            )
+        database = parsed.path.lstrip("/")
+        if not database:
+            raise ValueError(
+                "database_url names no database: postgresql://user:password@host:port/<database>"
+            )
+        return {
+            "host": parsed.hostname or setting.get("db_host"),
+            "port": parsed.port or DEFAULT_DATABASE_PORT,
+            "database": database,
+            "username": unquote(parsed.username) if parsed.username else setting.get("db_user"),
+            "password": unquote(parsed.password)
+            if parsed.password is not None
+            else setting.get("db_password", ""),
+        }
+    return {
+        "host": setting.get("db_host"),
+        "port": setting.get("db_port"),
+        "database": setting.get("db_schema", "silvaengine"),
+        "username": setting.get("db_user"),
+        "password": setting.get("db_password", ""),
+    }
+
+
+def probe_database(settings: Dict[str, Any]) -> None:
+    """Open one connection with a short timeout, then close it.
+
+    The connection pool opens its connections lazily and only reports an
+    unreachable database on the first query, after a long wait; this probe
+    makes such a database stop the start here.
+
+    Raises:
+        RuntimeError: The database refused the connection.
+    """
+    import psycopg
+
+    try:
+        with psycopg.connect(
+            host=settings["host"],
+            port=settings["port"],
+            dbname=settings["database"],
+            user=settings["username"],
+            password=settings["password"],
+            connect_timeout=5,
+        ):
+            pass
+    except psycopg.Error as error:
+        raise RuntimeError(
+            f"PostgreSQL connection to {settings['host']}:{settings['port']}/"
+            f"{settings['database']} as {settings['username']} failed: {error}"
+        ) from error
 
 
 def redis_setting(url: str) -> Dict[str, Any]:
@@ -61,6 +134,13 @@ class Config:
     REDIS_DB: int = 0
     REDIS_PASSWORD: str | None = None
 
+    # plan §5：启动后必须可用的平台角色（ACTIVE、无租户、未删除）。
+    SQL_PLATFORM_ROLE_ACTIVE = """
+SELECT 1 FROM tenant_perm_role
+WHERE code = :code AND tenant_id IS NULL AND status = 'ACTIVE' AND deleted_at IS NULL
+LIMIT 1
+"""
+
     @classmethod
     def initialize(
         cls,
@@ -74,8 +154,15 @@ class Config:
             **setting: gateway 注入的运行时配置字典。
 
         Raises:
-            ValueError: ``jwt_secret`` 缺失。
+            ValueError: ``jwt_secret`` 缺失；``db_backend`` 不是 ``postgresql``；
+                数据库连接配置缺失或无法连接。
+            RuntimeError: 未开启建表时库中没有可用的平台角色。
         """
+        db_backend = str(setting.get("db_backend", "postgresql")).strip().lower()
+        if db_backend != "postgresql":
+            raise ValueError(
+                f"db_backend must be postgresql; {db_backend!r} is not supported"
+            )
         if cls._initialized:
             return
         if not setting.get("jwt_secret"):
@@ -89,109 +176,75 @@ class Config:
         cls._init_jwt_defaults()
         cls._init_redis_defaults()
         cls._init_connection_pool(logger)
-        # 先建表（CREATE TABLE IF NOT EXISTS）再跑幂等列级迁移：
-        # 空库首启时 run_migrations 的 ALTER/DROP 依赖基表存在，
-        # 先跑会 UndefinedTable 整体跳过（2026-10-10 容器实测，对齐
-        # capability/memory/monitor 先例）
         if setting.get("initialize_tables"):
             from ..utils.utils import initialize_tables
 
             initialize_tables()
-        # 幂等迁移始终执行，确保已存在表结构与新 DDL 对齐
-        # （run_migrations 使用 ALTER/DROP IF EXISTS，幂等安全）
-        try:
-            from ..utils.utils import run_migrations
-            run_migrations()
-        except Exception as exc:
-            logger.error("身份管理模块迁移补丁跳过: %s", exc, exc_info=True)
+        else:
+            cls._require_platform_role()
         cls._initialized = True
         logger.info("身份管理模块配置初始化成功。")
 
     @classmethod
     def _init_connection_pool(cls, logger: logging.Logger) -> None:
-        """初始化 silvaengine_connections 连接池。
+        """注册 ``postgres_main`` 连接池，供所有 Repository 使用。
 
-        当 db_backend=postgresql 时，注册 ``postgres_main`` 连接池，
-        供所有 Repository 使用。
+        连接池按需打开连接，注册本身不连数据库，所以注册前先探测一次：
+        连不上数据库，模块就不启动。
         """
-        db_backend = str(cls.settings.get("db_backend", "dynamodb")).lower()
-        if db_backend != "postgresql":
-            return
+        from silvaengine_connections.connections.postgresql import (
+            PostgreSQLConnection,
+            PostgreSQLConnectionPool,
+        )
 
-        try:
-            from silvaengine_connections import ConnectionConfig, ConnectionPoolManager
-            from silvaengine_connections.connections.postgresql import (
-                PostgreSQLConnection,
-                PostgreSQLConnectionPool,
+        settings = postgres_connection_settings(cls.settings)
+        missing = [
+            name
+            for name, key in (
+                ("db_host", "host"),
+                ("db_port", "port"),
+                ("db_user", "username"),
             )
+            if not settings[key]
+        ]
+        if missing:
+            raise ValueError("PostgreSQL 连接配置缺失: %s" % ", ".join(missing))
+        settings["port"] = int(settings["port"])
+        probe_database(settings)
 
-            mgr = ConnectionPoolManager()
-
-            # Skip if pool already exists
-            if "postgres_main" in mgr.get_pool_names():
-                return
-
-            # Register the postgresql plugin if not already registered
+        mgr = ConnectionPoolManager()
+        if "postgres_main" not in mgr.get_pool_names():
             if "postgresql" not in mgr.get_connection_types():
                 mgr.register_connection_type(
                     "postgresql", PostgreSQLConnectionPool, PostgreSQLConnection
                 )
-
-            # Build connection string from settings.
-            # 配置缺失即抛错（静默兜底会把数据写错地方）。
-            db_host = cls.settings.get("db_host")
-            db_port: Any = cls.settings.get("db_port")
-            db_user = cls.settings.get("db_user")
-            db_password = cls.settings.get("db_password", "")
-            db_schema = cls.settings.get("db_schema", "silvaengine")
-
-            # Use DATABASE_URL if provided
-            database_url = cls.settings.get("database_url")
-            if database_url:
-                parsed = urlparse(database_url)
-                db_host = parsed.hostname or db_host
-                db_port = str(parsed.port or db_port)
-                db_user = parsed.username or db_user
-                db_password = parsed.password or db_password
-                db_schema = parsed.path.lstrip("/") or db_schema
-
-            missing = [
-                name
-                for name, value in (
-                    ("db_host", db_host),
-                    ("db_port", db_port),
-                    ("db_user", db_user),
-                )
-                if not value
-            ]
-            if missing:
-                raise ValueError(
-                    "PostgreSQL 连接配置缺失: %s" % ", ".join(missing)
-                )
-
-            config = ConnectionConfig(
-                type="postgresql",
-                settings={
-                    "host": db_host,
-                    "port": int(db_port),
-                    "database": db_schema,
-                    "username": db_user,
-                    "password": db_password,
-                },
-                pool_settings={
-                    "min_size": 2,
-                    "max_size": int(cls.settings.get("db_pool_size", 10)),
-                    "max_idle": 300,
-                    "timeout": 60,
-                },
+            mgr.create_pool(
+                POOL,
+                ConnectionConfig(
+                    type="postgresql",
+                    settings=settings,
+                    pool_settings={
+                        "min_size": 2,
+                        "max_size": int(cls.settings.get("db_pool_size", 10)),
+                        "max_idle_time": 300,
+                        "wait_timeout": 60,
+                    },
+                ),
             )
-            mgr.create_pool("postgres_main", config)
-            logger.info("Connection pool 'postgres_main' initialized.")
-        except ValueError:
-            # 配置缺失必须显式失败，不得降级吞掉
-            raise
-        except Exception as e:
-            logger.warning(f"Failed to initialize connection pool: {e}")
+        logger.info("Connection pool 'postgres_main' initialized.")
+
+    @classmethod
+    def _require_platform_role(cls) -> None:
+        """未开启 ``initialize_tables`` 时，库中必须已有 ACTIVE 的平台角色。"""
+        with ConnectionPoolManager().connection(POOL) as conn:
+            row = conn.execute(
+                text(cls.SQL_PLATFORM_ROLE_ACTIVE), {"code": PLATFORM_SUPER_ADMIN_CODE}
+            ).mappings().first()
+        if row is None:
+            raise RuntimeError(
+                f"role {PLATFORM_SUPER_ADMIN_CODE} is missing or not ACTIVE; "
+                "start the module once with initialize_tables enabled"
+            )
 
     @classmethod
     def get_setting(cls) -> Dict[str, Any]:
