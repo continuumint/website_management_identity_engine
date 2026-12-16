@@ -35,13 +35,31 @@ from .mutations.sign_in import (
     RefreshToken,
     VerifyMfa,
 )
+from .mutations.tenant_mutations import (
+    AddUserToTenant,
+    RegisterTenant,
+    RemoveUserFromTenant,
+    UpdateUserTenantStatus,
+)
+from .queries.perm_queries import PlatformRoleQueries
+from .queries.tenant_queries import (
+    resolve_active_tenants,
+    resolve_tenant_members,
+    resolve_user_tenants,
+)
 from .queries.user_queries import resolve_auth_status, resolve_me
+from .mutations.perm_mutations import PlatformRoleMutations
 from .types.auth import MfaTypeEnum
 from .types.auth_extras import AuthStatusType
 from .types.user import UserStatusEnum, UserType
+from .types.tenant import (
+    TenantListConnectionType,
+    TenantMemberListConnectionType,
+    UserTenantMembershipListConnectionType,
+)
 
 
-class Query(graphene.ObjectType):
+class Query(PlatformRoleQueries, graphene.ObjectType):
     """身份管理模块的根 Query 类型。
 
     字段名采用 snake_case，对应 ``main.py`` deploy() 中
@@ -56,6 +74,26 @@ class Query(graphene.ObjectType):
         AuthStatusType,
         description="检查当前 Token 是否有效（§10.4 API-AUTH-013）",
     )
+    active_tenants = graphene.Field(
+        TenantListConnectionType,
+        limit=graphene.Int(),
+        offset=graphene.Int(),
+        description="可选租户清单（plan §8.1，I-1.3）",
+    )
+    user_tenants = graphene.Field(
+        UserTenantMembershipListConnectionType,
+        user_id=graphene.ID(required=True),
+        limit=graphene.Int(),
+        offset=graphene.Int(),
+        description="某用户的多租户成员关系（plan §8.1，I-1.3）",
+    )
+    tenant_members = graphene.Field(
+        TenantMemberListConnectionType,
+        tenant_id=graphene.ID(required=True),
+        limit=graphene.Int(),
+        offset=graphene.Int(),
+        description="目标租户的成员列表（plan §8.1，I-1.3）",
+    )
 
     def resolve_me(self, info: Any, **kwargs: Any) -> Any:
         return resolve_me(info, **kwargs)
@@ -63,9 +101,19 @@ class Query(graphene.ObjectType):
     def resolve_auth_status(self, info: Any, **kwargs: Any) -> Any:
         return resolve_auth_status(info, **kwargs)
 
+    def resolve_active_tenants(self, info: Any, **kwargs: Any) -> Any:
+        return resolve_active_tenants(info, **kwargs)
 
-class Mutations(graphene.ObjectType):
-    """身份管理模块的根 Mutations 类型（I-1.1：sign-in、MFA、会话；I-1.2：账户）。"""
+    def resolve_user_tenants(self, info: Any, **kwargs: Any) -> Any:
+        return resolve_user_tenants(info, **kwargs)
+
+    def resolve_tenant_members(self, info: Any, **kwargs: Any) -> Any:
+        return resolve_tenant_members(info, **kwargs)
+
+
+class Mutations(PlatformRoleMutations, graphene.ObjectType):
+    """身份管理模块的根 Mutations 类型（I-1.1：sign-in、MFA、会话；I-1.2：账户；
+    I-1.3：租户与成员；I-1.4：平台角色）。"""
 
     login = Login.Field(
         required=True,
@@ -127,6 +175,22 @@ class Mutations(graphene.ObjectType):
     admin_disable_mfa = AdminDisableMfa.Field(
         required=True,
         description="Platform administrator removes a factor of another account without its password",
+    )
+    register_tenant = RegisterTenant.Field(
+        required=True,
+        description="Platform administrator registers a gateway partition as a tenant (package I-1.3)",
+    )
+    add_user_to_tenant = AddUserToTenant.Field(
+        required=True,
+        description="Administrator adds an account to the tenant as an ACTIVE member (package I-1.3)",
+    )
+    update_user_tenant_status = UpdateUserTenantStatus.Field(
+        required=True,
+        description="Administrator sets a membership ACTIVE or SUSPENDED (package I-1.3)",
+    )
+    remove_user_from_tenant = RemoveUserFromTenant.Field(
+        required=True,
+        description="Administrator removes a member of the tenant (package I-1.3)",
     )
 
 
