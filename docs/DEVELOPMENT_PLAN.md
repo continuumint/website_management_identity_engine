@@ -102,13 +102,13 @@ Rules for every kept file:
 
 ## 5. Tables
 
-Table definitions are copied unchanged, except for the two changes in the third column.
+Table definitions are copied unchanged, except for the changes in the third column.
 
 | Table | From | Change |
 |---|---|---|
 | `tenant_user` | `user_engine` | The `merchant_ids` column is removed. No code writes the `tenant_id` column |
 | `tenant_user_session` | `user_engine` | None |
-| `tenant_user_mfa` | `user_engine` | None. Only TOTP factors are used |
+| `tenant_user_mfa` | `user_engine` | The type constraint allows only TOTP |
 | `tenant_user_login_attempt` | `user_engine` | None |
 | `tenant_user_password_history` | `user_engine` | None |
 | `tenant_user_tenant` | `user_engine` | None. A row with status ACTIVE means: this account is a tenant admin of that tenant |
@@ -183,7 +183,7 @@ No `tenant_id` and no `merchant_ids` claim is written. The tenant is chosen on e
    - A `Part-Id` header must parse as a UUID, or the request is refused.
    - A platform admin may send any `Part-Id`, also one that names no registered tenant yet, because `createTenant` runs there.
    - Any other account must hold an ACTIVE membership in a registered, active tenant with that id.
-   - Without the header, the tenant is the account's primary membership. When no membership is primary and exactly one is active, that one is used. Without a platform role and without a usable membership, the request is refused.
+   - Without the header, the tenant is the account's primary membership. When no membership is primary and exactly one is active, that one is used. Without a platform role and without a usable membership, no tenant is selected.
    - A platform admin without a header and without a membership works at platform level and has no selected tenant.
 7. Write these claims. The gateway copies the first four into the module context.
 
@@ -195,12 +195,13 @@ No `tenant_id` and no `merchant_ids` claim is written. The tenant is chosen on e
 | `roles` | `["tenant_admin"]` when a tenant is selected, else `[]`. Written as strings, which is what the engine's role gate compares |
 | `session_id` | Session id |
 | `username` | Account name |
+| `proof` | A signature of the claims with `jwt_secret`. The module accepts an identity from the request context only when this signature verifies |
 
 Two results differ from Banyan on purpose. Roles are strings, so the engine's gate in `utils/actors.py` works without change. The token check never trusts a tenant named in the token.
 
 ## 8. Operations
 
-GraphQL names are in camelCase. Every mutation takes `idempotencyKey: ID!`. Names not listed as changed keep the reference's arguments and return types.
+GraphQL names are in camelCase. Every mutation except `login`, `loginWithMfa` and `refreshToken` takes `idempotencyKey: ID!`. The three token operations take none, as in the reference. A replayed sign-in answer could return tokens for a request with other credentials, and `refreshToken` consumes its token in one update, so a replay has nothing to return. Names not listed as changed keep the reference's arguments and return types.
 
 ### 8.1 Queries
 
@@ -378,7 +379,7 @@ Rows marked PostgreSQL run against the real database and the real Redis, not aga
 | I-SESS-01 | `refreshToken` rotates the pair and refuses the old refresh token. A session ended by `logout`, `logoutAll` or `forceLogout` fails at the next request. PostgreSQL |
 | I-SESS-02 | A disabled account fails at the next request, with no delay. PostgreSQL |
 | I-CTX-01 | After the checks the claims equal the table in section 7, for a platform admin and for a tenant admin |
-| I-TEN-01 | A tenant admin who sends the `Part-Id` of another tenant gets 403. An account with no membership and no platform role gets 403. PostgreSQL |
+| I-TEN-01 | A tenant admin who sends the `Part-Id` of another tenant gets 403. An account with no membership and no platform role that sends a `Part-Id` gets 403. PostgreSQL |
 | I-TEN-02 | Two tenants with one admin each: each `tenantMembers` call lists only that admin's tenant. PostgreSQL |
 | I-REG-01 | `registerTenant` twice with the same `partId` replays. A used `partId` with another name returns an error. PostgreSQL |
 | I-ADM-01 | A tenant admin cannot change or remove a platform admin or a member of another tenant, and cannot touch platform roles. A platform admin can. PostgreSQL |
@@ -424,3 +425,4 @@ These steps are outside this folder. None is part of a delivery package.
 3. Run `scripts/bootstrap_platform_admin.py` once on the server, with the password in the environment variable `WMI_ADMIN_PASSWORD` and never on the command line.
 4. Provide the PostgreSQL database and the Redis instance.
 5. Until step 1 is done, the gateway checks only the token signature for this platform's modules. In that state a signed-out session still passes, so do not open the platform to users before it.
+6. Reset the request context in the gateway's route handler. For a request without a token, the handler passes the `context` and `metadata` of a JSON body to the module unchanged (`silvaengine_gateway/router_builder.py:483-506`). The module drops both and accepts an identity only with a valid `proof`. A gateway change closes the hole at its source for every module.
