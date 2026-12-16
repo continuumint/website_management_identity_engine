@@ -35,14 +35,14 @@ from website_management_identity_engine.authorizer import (  # noqa: E402
 )
 from website_management_identity_engine.handlers.config import Config, redis_setting  # noqa: E402
 from website_management_identity_engine.main import dispatch_graphql  # noqa: E402
-from website_management_identity_engine.utils.security import issue_access_token  # noqa: E402
+from website_management_identity_engine.utils.security import (  # noqa: E402
+    hash_password,
+    issue_access_token,
+)
 from website_management_identity_engine.utils.utils import ALL_TABLES, seed_platform_role  # noqa: E402
 
-LOCAL_VALUES = {
-    "WMI_DATABASE_URL": "postgresql://wme:wme-local@127.0.0.1:5432/wmi",
-    "WMI_JWT_SECRET": "any local signing key for the harness and the tests",
-    "WMI_REDIS_URL": "redis://127.0.0.1:6399/0",
-}
+#: The environment variables that name the real database, Redis and token key.
+ENV_NAMES = ("WMI_DATABASE_URL", "WMI_REDIS_URL", "WMI_JWT_SECRET")
 
 #: The database the tests may empty, and the variable that names another one.
 LOCAL_DATABASE = "wmi"
@@ -57,17 +57,14 @@ def truncate_allowed(database: str, allow_variable: str | None) -> bool:
 
 @pytest.fixture(scope="session")
 def wmi_settings() -> dict:
-    missing = [
-        f"{name} (local value: {value})"
-        for name, value in LOCAL_VALUES.items()
-        if not os.environ.get(name)
-    ]
+    missing = [name for name in ENV_NAMES if not os.environ.get(name)]
     if missing:
         pytest.fail(
-            "Integration tests need the real local services; set "
-            + ", ".join(missing)
+            "Integration tests need the real local services named by the WMI_* "
+            "environment variables (see docker-website-management-gateway/.env); "
+            "set " + ", ".join(missing)
         )
-    return {name: os.environ[name] for name in LOCAL_VALUES}
+    return {name: os.environ[name] for name in ENV_NAMES}
 
 
 @pytest.fixture(scope="session")
@@ -120,14 +117,81 @@ def authorizer() -> IdentityAuthorizer:
     return IdentityAuthorizer(logging.getLogger("wmi.tests"), **Config.get_setting())
 
 
-def run_graphql(query: str, context: dict | None = None) -> dict:
+def run_graphql(query: str, context: dict | None = None, variables: dict | None = None) -> dict:
     """Run one GraphQL request through the real dispatch and return the JSON."""
     response = dispatch_graphql(
         query=query,
-        variables={},
+        variables=dict(variables or {}),
         context=dict(context or {}),
     )
     return json.loads(response["body"])
+
+
+def result_data(result: dict, field: str):
+    """The mutation's payload; ``None`` when the field null-propagated.
+
+    The sign-in mutations are non-null, so a failed one carries only
+    ``errors`` — no ``data`` key at all.
+    """
+    return (result.get("data") or {}).get(field)
+
+
+def login_response(
+    email: str,
+    password: str,
+) -> dict:
+    """Run the anonymous ``login`` mutation through ``dispatch_graphql``."""
+    return run_graphql(
+        "mutation Login($input: AuthLoginInput!) { login(input: $input) { authToken refreshToken expiresIn requiresMfa mfaSessionToken mfaType mfaFactors { id type enabled } user { id username } } }",
+        variables={"input": {"email": email, "password": password}},
+    )
+
+
+def run_as(
+    user_id: uuid.UUID,
+    session_id: uuid.UUID,
+    username: str,
+    query: str,
+    variables: dict | None = None,
+    tenant_id: str | None = None,
+) -> dict:
+    """Run one GraphQL request with the caller's claims verified by ``proof``."""
+    raw = {
+        "user_id": str(user_id),
+        "sub": str(user_id),
+        "is_admin": False,
+        "roles": [],
+        "session_id": str(session_id),
+        "username": username,
+        "tenant_id": tenant_id,
+    }
+    stamped = stamp_claims(raw, Config.settings["jwt_secret"])
+    # The dispatch verifies ``proof`` itself; here the stamp round-trips.
+    assert verified_claims(stamped, Config.settings["jwt_secret"]) == raw
+    return run_graphql(query, {"user": stamped}, variables)
+
+
+def insert_user_with_password(
+    user_id: uuid.UUID,
+    username: str,
+    password: str,
+    status: str = "ACTIVE",
+) -> uuid.UUID:
+    """Insert an account row whose password hash is the real Argon2id hash.
+
+    Login tests call this instead of ``insert_user`` (which stores a
+    non-verifiable placeholder hash).
+    """
+    insert_user(user_id, username, status)
+    with ConnectionPoolManager().connection("postgres_main") as conn:
+        conn.execute(
+            text(
+                "UPDATE tenant_user SET password_hash = :hash, password_salt = '', "
+                "password_algo = 'ARGON2ID' WHERE id = CAST(:id AS UUID)"
+            ),
+            {"id": str(user_id), "hash": hash_password(password)},
+        )
+    return user_id
 
 
 def insert_user(

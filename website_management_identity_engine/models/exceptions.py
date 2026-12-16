@@ -61,3 +61,160 @@ class RoleAlreadyExistsError(BusinessModuleError):
             error_code="BIZ_PERM_ROLE_CODE_DUPLICATE",
             **kwargs,
         )
+
+
+# ---------------------------------------------------------------------------
+# BIZ_AUTH_*  登录/令牌/MFA（user_engine 的错误体系，按 §4.1 保留仍在抛出的类）
+# ---------------------------------------------------------------------------
+
+
+class AuthLoginFailedError(BusinessModuleError):
+    """统一登录失败 (BIZ_AUTH_LOGIN_FAILED)。
+
+    参考 user_engine 的四个失败原因（未知邮箱、密码错误、账户停用、
+    已锁定）在本模块全部收敛到这一个异常，响应不再区分。
+    """
+
+    def __init__(self, message: Optional[str] = None, **kwargs: Any) -> None:
+        super().__init__(
+            message=message or "用户名或密码错误。",
+            error_code="BIZ_AUTH_LOGIN_FAILED",
+            **kwargs,
+        )
+
+
+class AuthRefreshTokenInvalidError(BusinessModuleError):
+    """Refresh Token 无效或已过期 (BIZ_AUTH_REFRESH_TOKEN_INVALID)。"""
+
+    def __init__(self, message: Optional[str] = None, **kwargs: Any) -> None:
+        super().__init__(
+            message=message or "Refresh Token 无效或已过期。",
+            error_code="BIZ_AUTH_REFRESH_TOKEN_INVALID",
+            **kwargs,
+        )
+
+
+class AuthRefreshTokenRevokedError(BusinessModuleError):
+    """Refresh Token 已被撤销（含重放与停用账户）(BIZ_AUTH_REFRESH_TOKEN_REVOKED)。"""
+
+    def __init__(self, message: Optional[str] = None, **kwargs: Any) -> None:
+        super().__init__(
+            message=message or "Refresh Token 已被撤销。",
+            error_code="BIZ_AUTH_REFRESH_TOKEN_REVOKED",
+            **kwargs,
+        )
+
+
+class AuthSessionNotFoundError(BusinessModuleError):
+    """会话不存在或归属其他账户 (BIZ_AUTH_SESSION_NOT_FOUND)。"""
+
+    def __init__(self, message: Optional[str] = None, **kwargs: Any) -> None:
+        super().__init__(
+            message=message or "会话不存在。",
+            error_code="BIZ_AUTH_SESSION_NOT_FOUND",
+            **kwargs,
+        )
+
+
+class AuthMfaNotFoundError(BusinessModuleError):
+    """MFA 因子不存在 (BIZ_AUTH_MFA_NOT_FOUND)。"""
+
+    def __init__(self, message: Optional[str] = None, **kwargs: Any) -> None:
+        super().__init__(
+            message=message or "MFA 因子不存在。",
+            error_code="BIZ_AUTH_MFA_NOT_FOUND",
+            **kwargs,
+        )
+
+
+class AuthMfaFactorNotBelongError(BusinessModuleError):
+    """MFA 因子不属于当前操作人 (BIZ_AUTH_MFA_FACTOR_NOT_BELONG)。"""
+
+    def __init__(self, message: Optional[str] = None, **kwargs: Any) -> None:
+        super().__init__(
+            message=message or "MFA 因子不属于当前用户。",
+            error_code="BIZ_AUTH_MFA_FACTOR_NOT_BELONG",
+            **kwargs,
+        )
+
+
+class AuthMfaLockedError(BusinessModuleError):
+    """MFA 验证已被锁定 (BIZ_AUTH_MFA_LOCKED)。"""
+
+    def __init__(self, message: Optional[str] = None, **kwargs: Any) -> None:
+        super().__init__(
+            message=message or "MFA 验证次数过多，请稍后再试。",
+            error_code="BIZ_AUTH_MFA_LOCKED",
+            **kwargs,
+        )
+
+
+class AuthPasswordMismatchError(BusinessModuleError):
+    """当前密码不匹配 (BIZ_AUTH_PASSWORD_MISMATCH)。"""
+
+    def __init__(self, message: Optional[str] = None, **kwargs: Any) -> None:
+        super().__init__(
+            message=message or "当前密码不正确。",
+            error_code="BIZ_AUTH_PASSWORD_MISMATCH",
+            **kwargs,
+        )
+
+
+class AuthPasswordTooShortError(BusinessModuleError):
+    """密码长度不足 (BIZ_AUTH_PASSWORD_TOO_SHORT)。"""
+
+    def __init__(self, message: Optional[str] = None, **kwargs: Any) -> None:
+        super().__init__(
+            message=message or "密码长度不得少于12位。",
+            error_code="BIZ_AUTH_PASSWORD_TOO_SHORT",
+            **kwargs,
+        )
+
+
+class AuthPasswordWeakError(BusinessModuleError):
+    """密码强度不足 (BIZ_AUTH_PASSWORD_WEAK)。"""
+
+    def __init__(self, message: Optional[str] = None, **kwargs: Any) -> None:
+        super().__init__(
+            message=message or "密码强度不足。",
+            error_code="BIZ_AUTH_PASSWORD_WEAK",
+            **kwargs,
+        )
+
+
+# ---------------------------------------------------------------------------
+# BIZ_USER_*  账户（user_engine 仍在抛出的类）
+# ---------------------------------------------------------------------------
+
+
+class UserIllegalTransitionError(BusinessModuleError):
+    """不合法的账户状态转换 (BIZ_USER_STATUS_ILLEGAL_TRANSITION)。"""
+
+    def __init__(self, message: Optional[str] = None, **kwargs: Any) -> None:
+        super().__init__(
+            message=message or "用户状态非法转换。",
+            error_code="BIZ_USER_STATUS_ILLEGAL_TRANSITION",
+            **kwargs,
+        )
+
+
+class UserNotFoundError(BusinessModuleError):
+    """用户不存在 (BIZ_USER_NOT_FOUND)。"""
+
+    def __init__(self, message: Optional[str] = None, **kwargs: Any) -> None:
+        super().__init__(
+            message=message or "用户不存在。",
+            error_code="BIZ_USER_NOT_FOUND",
+            **kwargs,
+        )
+
+
+class UserAccessDeniedError(BusinessModuleError):
+    """跨租户或跨角色访问被拒绝 (BIZ_USER_ACCESS_DENIED, plan §6 闸)。"""
+
+    def __init__(self, message: Optional[str] = None, **kwargs: Any) -> None:
+        super().__init__(
+            message=message or "无权访问该用户数据。",
+            error_code="BIZ_USER_ACCESS_DENIED",
+            **kwargs,
+        )

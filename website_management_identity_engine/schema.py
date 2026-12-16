@@ -12,7 +12,19 @@ from typing import Any, List
 
 import graphene
 
+from .mutations.sign_in import (
+    DisableMfa,
+    EnableMfa,
+    ForceLogout,
+    Login,
+    LoginWithMfa,
+    Logout,
+    LogoutAll,
+    RefreshToken,
+    VerifyMfa,
+)
 from .queries.user_queries import resolve_auth_status, resolve_me
+from .types.auth import MfaTypeEnum
 from .types.auth_extras import AuthStatusType
 from .types.user import UserStatusEnum, UserType
 
@@ -40,6 +52,41 @@ class Query(graphene.ObjectType):
         return resolve_auth_status(info, **kwargs)
 
 
+class Mutations(graphene.ObjectType):
+    """身份管理模块的根 Mutations 类型（I-1.1：sign-in、MFA、会话）。"""
+
+    login = Login.Field(
+        required=True,
+        description="Email + password sign-in; issues token pair or MFA step",
+    )
+    login_with_mfa = LoginWithMfa.Field(
+        required=True,
+        description="Complete a pending sign-in with the TOTP code or a recovery code",
+    )
+    refresh_token = RefreshToken.Field(
+        required=True, description="Rotate the refresh token pair"
+    )
+    logout = Logout.Field(
+        required=True, description="Revoke one session of the caller"
+    )
+    logout_all = LogoutAll.Field(
+        required=True, description="Revoke every active session of the caller"
+    )
+    force_logout = ForceLogout.Field(
+        required=True,
+        description="Administrator revokes every session of a target account",
+    )
+    enable_mfa = EnableMfa.Field(
+        required=True, description="Begin a TOTP enrollment"
+    )
+    verify_mfa = VerifyMfa.Field(
+        required=True, description="Verify a TOTP code and activate the factor"
+    )
+    disable_mfa = DisableMfa.Field(
+        required=True, description="Re-authenticate and remove a TOTP factor"
+    )
+
+
 def type_class() -> List[type]:
     """返回需要显式注册到 schema 的 GraphQL 类型。
 
@@ -48,4 +95,5 @@ def type_class() -> List[type]:
     """
     return [
         UserStatusEnum,
+        MfaTypeEnum,
     ]

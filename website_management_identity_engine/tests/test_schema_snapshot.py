@@ -33,13 +33,32 @@ def test_snapshot_equals_the_export_script_output():
     )
 
 
-def test_snapshot_lists_the_queries_and_no_mutation_root():
+MUTATION_ACTIONS = [
+    "login",
+    "loginWithMfa",
+    "refreshToken",
+    "logout",
+    "logoutAll",
+    "forceLogout",
+    "enableMfa",
+    "verifyMfa",
+    "disableMfa",
+]
+
+
+def test_snapshot_lists_the_queries_and_the_mutation_root():
     sdl = SNAPSHOT.read_text(encoding="utf-8")
 
     assert "  me: UserType" in sdl
     assert "  authStatus: AuthStatusType" in sdl
-    assert "type Mutation" not in sdl
-    assert "mutation:" not in sdl
+    assert "type Mutations {" in sdl
+    mutation_root = sdl.split("type Mutations {", 1)[1].split("}", 1)[0]
+    listed = [
+        line.strip().split("(", 1)[0].split(":", 1)[0]
+        for line in mutation_root.splitlines()
+        if line.strip() and '"""' not in line
+    ]
+    assert listed == MUTATION_ACTIONS
 
 
 def test_user_type_carries_no_pending_erasure_or_tenant_id():
@@ -60,4 +79,4 @@ def test_deploy_manifest_is_derived_from_the_schema():
     assert route["dispatch"] == "website_management_identity_engine.main:dispatch_graphql"
     assert route["methods"] == ["POST"]
     assert [entry["action"] for entry in route["query"]] == ["me", "authStatus"]
-    assert route["mutation"] == []
+    assert [entry["action"] for entry in route["mutation"]] == MUTATION_ACTIONS

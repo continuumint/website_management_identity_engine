@@ -1,5 +1,10 @@
 # website_management_identity_engine GraphQL schema snapshot (I-0.1)
 # Regenerate: python scripts/export_graphql_schema.py
+schema {
+  query: Query
+  mutation: Mutations
+}
+
 enum UserStatusEnum {
   PENDING
   ACTIVE
@@ -8,6 +13,11 @@ enum UserStatusEnum {
   DISABLED
   DEACTIVATED
   PASSWORD_EXPIRED
+}
+
+"""Only TOTP factors exist (plan §5); the DDL CHECK enforces this."""
+enum MfaTypeEnum {
+  TOTP
 }
 
 """
@@ -65,4 +75,113 @@ type AuthStatusType {
   isValid: Boolean!
   expiresAt: DateTime
   user: UserType
+}
+
+"""身份管理模块的根 Mutations 类型（I-1.1：sign-in、MFA、会话）。"""
+type Mutations {
+  """Email + password sign-in; issues token pair or MFA step"""
+  login(input: AuthLoginInput!): AuthLoginResultType!
+
+  """Complete a pending sign-in with the TOTP code or a recovery code"""
+  loginWithMfa(input: AuthMfaInput!): AuthLoginResultType!
+
+  """Rotate the refresh token pair"""
+  refreshToken(input: AuthRefreshInput!): AuthLoginResultType!
+
+  """Revoke one session of the caller"""
+  logout(idempotencyKey: ID!, sessionId: ID): Boolean!
+
+  """Revoke every active session of the caller"""
+  logoutAll(idempotencyKey: ID!): Boolean!
+
+  """Administrator revokes every session of a target account"""
+  forceLogout(id: ID!, idempotencyKey: ID!): Boolean!
+
+  """Begin a TOTP enrollment"""
+  enableMfa(idempotencyKey: ID!, input: MfaEnableInput!): MfaEnrollmentType!
+
+  """Verify a TOTP code and activate the factor"""
+  verifyMfa(idempotencyKey: ID!, input: MfaVerifyInput!): Boolean!
+
+  """Re-authenticate and remove a TOTP factor"""
+  disableMfa(idempotencyKey: ID!, input: MfaDisableInput!): Boolean!
+}
+
+type AuthLoginResultType {
+  """JWT access token"""
+  authToken: String
+
+  """Opaque refresh token"""
+  refreshToken: String
+
+  """Access token TTL, seconds"""
+  expiresIn: Int!
+  user: UserType!
+  requiresMfa: Boolean!
+
+  """One-time token; consumed by loginWithMfa"""
+  mfaSessionToken: String
+
+  """"TOTP" when requiresMfa is true"""
+  mfaType: String
+
+  """
+  Enabled factors to show on the MFA step; empty list when requiresMfa is false
+  """
+  mfaFactors: [MfaFactorForSignInType]
+}
+
+"""Factor shape returned alongside ``requiresMfa: true``."""
+type MfaFactorForSignInType {
+  id: ID!
+  type: String!
+  enabled: Boolean!
+}
+
+input AuthLoginInput {
+  email: String!
+  password: String!
+}
+
+input AuthMfaInput {
+  sessionToken: String!
+  code: String!
+}
+
+input AuthRefreshInput {
+  refreshToken: String!
+}
+
+"""
+Returned by ``enableMfa``: the factor plus the secret and the one-time
+recovery codes that the client must save now (they are never shown again).
+"""
+type MfaEnrollmentType {
+  factor: MfaFactorType!
+  secret: String!
+  qrCodeUrl: String!
+  recoveryCodes: [String]!
+}
+
+"""Factor shape returned by ``enableMfa``; no secret leak in the field."""
+type MfaFactorType {
+  id: ID!
+  type: String!
+  name: String
+  enabled: Boolean!
+}
+
+input MfaEnableInput {
+  type: MfaTypeEnum!
+  name: String
+}
+
+input MfaVerifyInput {
+  factorId: ID!
+  code: String!
+}
+
+input MfaDisableInput {
+  factorId: ID!
+  password: String!
 }

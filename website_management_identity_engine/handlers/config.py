@@ -122,9 +122,10 @@ class Config:
     DEFAULT_SESSION_RENEWAL_MINUTES: int = 30
     DEFAULT_MFA_REQUIRED: bool = True
 
-    # plan §9 jwt_config 默认值
+    # plan §9 jwt_config 默认值：access token 60 分钟，refresh token 7 天
     JWT_ALGORITHM: str = "HS256"
     JWT_ACCESS_TOKEN_TTL_MINUTES: int = 60
+    JWT_REFRESH_TOKEN_TTL_DAYS: int = 7
     JWT_ISSUER: str = "website-management"
     JWT_AUDIENCE: str = "website-management-graphql"
 
@@ -295,6 +296,7 @@ LIMIT 1
 
         cls.JWT_ALGORITHM = str(cfg.get("algorithm", "HS256"))
         cls.JWT_ACCESS_TOKEN_TTL_MINUTES = int(cfg.get("access_token_ttl_minutes", 60))
+        cls.JWT_REFRESH_TOKEN_TTL_DAYS = int(cfg.get("refresh_token_ttl_days", 7))
         cls.JWT_ISSUER = str(cfg.get("issuer", "website-management"))
         cls.JWT_AUDIENCE = str(cfg.get("audience", "website-management-graphql"))
 
