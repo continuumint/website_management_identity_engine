@@ -1,0 +1,36 @@
+[build-system]
+requires = ["setuptools>=61.0", "wheel"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "website-management-identity-engine"
+version = "0.0.1"
+description = "Website Management Identity Engine — gateway-hosted sign-in and tenant access for the two platform administrator roles, ported from the Banyan user_engine and perm_engine."
+requires-python = ">=3.12"
+license = {text = "MIT"}
+dependencies = [
+    "graphene==3.4.3",
+    "pendulum",
+    "redis",
+    "SQLAlchemy>=2.0",
+    "argon2-cffi",
+    "PyJWT",
+    "pyotp",
+    "silvaengine-connections",
+    "silvaengine-utility",
+    "silvaengine-definitions",
+]
+
+[project.optional-dependencies]
+postgresql = [
+    "psycopg[binary]>=3.1",
+]
+dev = [
+    "pytest==8.4.1",
+]
+
+[tool.setuptools.packages.find]
+include = ["website_management_identity_engine*"]
+
+[tool.pytest.ini_options]
+testpaths = ["website_management_identity_engine/tests"]

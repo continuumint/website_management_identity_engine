@@ -1,0 +1,51 @@
+# -*- coding: utf-8 -*-
+"""身份管理模块的契约层，聚合 Query 和 Mutations。
+
+导入 ``queries/`` 中的 resolver，
+定义 ``Query`` GraphQL ObjectType，
+并提供 ``type_class()`` 函数返回需要注册的类型用于 schema 构建。
+"""
+
+from __future__ import annotations
+
+from typing import Any, List
+
+import graphene
+
+from .queries.user_queries import resolve_auth_status, resolve_me
+from .types.auth_extras import AuthStatusType
+from .types.user import UserStatusEnum, UserType
+
+
+class Query(graphene.ObjectType):
+    """身份管理模块的根 Query 类型。
+
+    字段名采用 snake_case，对应 ``main.py`` deploy() 中
+    camelCase action 名（gateway 自动转换）。
+    """
+
+    me = graphene.Field(
+        UserType,
+        description="获取当前登录用户",
+    )
+    auth_status = graphene.Field(
+        AuthStatusType,
+        description="检查当前 Token 是否有效（§10.4 API-AUTH-013）",
+    )
+
+    def resolve_me(self, info: Any, **kwargs: Any) -> Any:
+        return resolve_me(info, **kwargs)
+
+    def resolve_auth_status(self, info: Any, **kwargs: Any) -> Any:
+        return resolve_auth_status(info, **kwargs)
+
+
+def type_class() -> List[type]:
+    """返回需要显式注册到 schema 的 GraphQL 类型。
+
+    Returns:
+        GraphQL 类型类列表。
+    """
+    return [
+        UserStatusEnum,
+    ]

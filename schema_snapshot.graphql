@@ -1,0 +1,72 @@
+# website_management_identity_engine GraphQL schema snapshot (I-0.1)
+# Regenerate: python scripts/export_graphql_schema.py
+enum UserStatusEnum {
+  PENDING
+  ACTIVE
+  LOCKED
+  INACTIVE
+  DISABLED
+  DEACTIVATED
+  PASSWORD_EXPIRED
+  PENDING_ERASURE
+}
+
+"""
+身份管理模块的根 Query 类型。
+
+字段名采用 snake_case，对应 ``main.py`` deploy() 中
+camelCase action 名（gateway 自动转换）。
+"""
+type Query {
+  """获取当前登录用户"""
+  me: UserType
+
+  """检查当前 Token 是否有效（§10.4 API-AUTH-013）"""
+  authStatus: AuthStatusType
+}
+
+type UserType {
+  id: ID!
+  username: String!
+  displayName: String
+  email: String
+  phone: String
+  status: UserStatusEnum!
+  securityLevel: Int
+  departmentId: ID
+
+  """职位"""
+  jobTitle: String
+
+  """所属租户 ID（空=系统平台级用户）"""
+  tenantId: ID
+  mfaEnabled: Boolean!
+  emailVerified: Boolean!
+  lastLoginAt: DateTime
+  createdBy: ID!
+  createdAt: DateTime!
+  updatedAt: DateTime!
+  isDeleted: Boolean!
+
+  """用户角色列表（来自权限引擎）"""
+  roles: [String]
+}
+
+"""
+The `DateTime` scalar type represents a DateTime
+value as specified by
+[iso8601](https://en.wikipedia.org/wiki/ISO_8601).
+"""
+scalar DateTime
+
+"""
+当前认证状态（前端路由守卫使用，PRD-08 §A5.3）。
+
+``isValid`` 表示当前 Token 是否有效；``user`` 为当前用户；
+``expiresAt`` 为 Token 过期时间。
+"""
+type AuthStatusType {
+  isValid: Boolean!
+  expiresAt: DateTime
+  user: UserType
+}
