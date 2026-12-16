@@ -13,7 +13,11 @@ import os
 import pathlib
 import sys
 import uuid
+from datetime import datetime, timedelta, timezone
+from typing import Any
+from urllib.parse import urlparse
 
+import jwt
 import pytest
 import redis as redis_lib
 from silvaengine_connections import ConnectionPoolManager
@@ -22,8 +26,16 @@ from sqlalchemy import text
 PROJECT_ROOT = pathlib.Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(PROJECT_ROOT))
 
+from website_management_identity_engine.authorizer import (  # noqa: E402
+    IdentityAuthorizer,
+    PROOF_KEY,
+    build_proxy_event,
+    stamp_claims,
+    verified_claims,
+)
 from website_management_identity_engine.handlers.config import Config, redis_setting  # noqa: E402
 from website_management_identity_engine.main import dispatch_graphql  # noqa: E402
+from website_management_identity_engine.utils.security import issue_access_token  # noqa: E402
 from website_management_identity_engine.utils.utils import ALL_TABLES, seed_platform_role  # noqa: E402
 
 LOCAL_VALUES = {
@@ -59,6 +71,16 @@ def wmi_config(wmi_settings: dict) -> None:
         redis=redis_setting(wmi_settings["WMI_REDIS_URL"]),
         initialize_tables=True,
     )
+    # The pool every test uses must be the database the environment names, not
+    # one left over from an earlier initialize.
+    with ConnectionPoolManager().connection("postgres_main") as conn:
+        row = conn.execute(text("SELECT current_database() AS name")).mappings().first()
+        database = dict(row)["name"] if row else None
+    expected = urlparse(wmi_settings["WMI_DATABASE_URL"]).path.lstrip("/")
+    assert database == expected, (
+        f"pool 'postgres_main' is connected to database {database!r}, "
+        f"not {expected!r} as WMI_DATABASE_URL names"
+    )
 
 
 @pytest.fixture
@@ -67,6 +89,12 @@ def clean_tables(wmi_config) -> None:
     with ConnectionPoolManager().connection("postgres_main") as conn:
         conn.execute(text("TRUNCATE TABLE " + ", ".join(ALL_TABLES)))
     seed_platform_role()
+
+
+@pytest.fixture
+def authorizer() -> IdentityAuthorizer:
+    """The token checker with the session's settings."""
+    return IdentityAuthorizer(logging.getLogger("wmi.tests"), **Config.get_setting())
 
 
 def run_graphql(query: str, context: dict | None = None) -> dict:
@@ -122,3 +150,159 @@ def assign_platform_role(user_id: uuid.UUID) -> None:
             ),
             {"user_id": str(user_id)},
         )
+
+
+def insert_session(
+    user_id: uuid.UUID,
+    session_id: uuid.UUID | None = None,
+    expires_at: datetime | None = None,
+    revoked_at: datetime | None = None,
+    deleted: bool = False,
+) -> uuid.UUID:
+    """Insert one session row; a fresh id and one hour of life by default."""
+    session_id = session_id or uuid.uuid4()
+    expires_at = expires_at or datetime.now(timezone.utc) + timedelta(hours=1)
+    deleted_at = datetime.now(timezone.utc) if deleted else None
+    with ConnectionPoolManager().connection("postgres_main") as conn:
+        conn.execute(
+            text(
+                """
+                INSERT INTO tenant_user_session (
+                    id, user_id, refresh_token_hash, ip_address, expires_at,
+                    revoked_at, deleted_at
+                ) VALUES (
+                    CAST(:id AS UUID), CAST(:user_id AS UUID), :token_hash,
+                    '127.0.0.1', :expires_at, :revoked_at, :deleted_at
+                )
+                """
+            ),
+            {
+                "id": str(session_id),
+                "user_id": str(user_id),
+                "token_hash": uuid.uuid4().hex + uuid.uuid4().hex,
+                "expires_at": expires_at,
+                "revoked_at": revoked_at,
+                "deleted_at": deleted_at,
+            },
+        )
+    return session_id
+
+
+def insert_tenant(
+    tenant_id: uuid.UUID | None = None,
+    name: str = "Tenant",
+    status: str = "ACTIVE",
+    deleted: bool = False,
+) -> uuid.UUID:
+    """Insert one row of the tenant registry."""
+    tenant_id = tenant_id or uuid.uuid4()
+    deleted_at = datetime.now(timezone.utc) if deleted else None
+    with ConnectionPoolManager().connection("postgres_main") as conn:
+        conn.execute(
+            text(
+                """
+                INSERT INTO tenant_tenant (id, tenant_name, status, created_by, deleted_at)
+                VALUES (CAST(:id AS UUID), :name, :status, CAST(:created_by AS UUID), :deleted_at)
+                """
+            ),
+            {
+                "id": str(tenant_id),
+                "name": name,
+                "status": status,
+                "created_by": str(uuid.uuid4()),
+                "deleted_at": deleted_at,
+            },
+        )
+    return tenant_id
+
+
+def insert_membership(
+    user_id: uuid.UUID,
+    tenant_id: uuid.UUID,
+    status: str = "ACTIVE",
+    is_primary: bool = False,
+) -> None:
+    """Insert one membership row of ``tenant_user_tenant``."""
+    with ConnectionPoolManager().connection("postgres_main") as conn:
+        conn.execute(
+            text(
+                """
+                INSERT INTO tenant_user_tenant (tenant_id, user_id, is_primary, status)
+                VALUES (CAST(:tenant_id AS UUID), CAST(:user_id AS UUID), :is_primary, :status)
+                """
+            ),
+            {
+                "tenant_id": str(tenant_id),
+                "user_id": str(user_id),
+                "is_primary": is_primary,
+                "status": status,
+            },
+        )
+
+
+def signed_token(user_id: uuid.UUID, session_id: uuid.UUID, username: str = "admin") -> str:
+    """An access token as the sign-in of I-1.1 will issue it."""
+    return issue_access_token(str(user_id), username, str(session_id))
+
+
+def craft_token(**claims: Any) -> str:
+    """Sign claims with the configured key, for tokens the issuer never writes.
+
+    The defaults make a valid access token; a test overrides what it needs.
+    """
+    now = int(datetime.now(timezone.utc).timestamp())
+    payload: dict[str, Any] = {
+        "type": "access",
+        "iat": now,
+        "exp": now + 3600,
+        "iss": Config.JWT_ISSUER,
+        "aud": Config.JWT_AUDIENCE,
+    }
+    payload.update(claims)
+    return jwt.encode(payload, Config.settings["jwt_secret"], algorithm=Config.JWT_ALGORITHM)
+
+
+IDENTITY_KEYS = (
+    "user",
+    "user_id",
+    "sub",
+    "is_admin",
+    "roles",
+    "session_id",
+    "username",
+    "tenant_id",
+)
+
+
+def checked_claims(result: dict) -> dict:
+    """The claims of a checker result without ``proof``, after verifying the proof
+    with the configured ``jwt_secret``."""
+    claims = verified_claims(
+        result["requestContext"]["authorizer"], Config.settings["jwt_secret"]
+    )
+    assert claims is not None, "the checker's claims carry no valid proof"
+    return claims
+
+
+def unproven(claims: dict) -> dict:
+    """``claims`` without ``proof``, for comparisons that do not verify it."""
+    return {key: value for key, value in claims.items() if key != PROOF_KEY}
+
+
+def proxy_event(
+    token: str | None = None,
+    part_id: str | None = None,
+    query: str = "query { me { id } }",
+) -> dict:
+    """The gateway proxy event of one GraphQL request."""
+    headers: dict[str, str] = {}
+    if token:
+        headers["authorization"] = f"Bearer {token}"
+    if part_id:
+        headers["part-id"] = part_id
+    return build_proxy_event(
+        "POST",
+        "/wmi-local/identity_graphql",
+        headers,
+        json.dumps({"query": query, "variables": {}}),
+    )

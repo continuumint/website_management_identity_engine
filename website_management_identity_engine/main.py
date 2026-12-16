@@ -14,6 +14,7 @@ from typing import Any, Dict, List, Optional
 from graphene import Schema
 from silvaengine_utility import Graphql
 
+from .authorizer import verified_claims
 from .handlers.config import Config
 from .schema import Query, type_class
 
@@ -99,51 +100,40 @@ class IdentityEngine(Graphql):
         self.setting = setting
 
     def _apply_partition_defaults(self, params: Dict[str, Any]) -> None:
-        """应用 context 默认值。
+        """Build the resolver context from the top-level parameters and the verified claims.
 
-        从 ``params`` 或 ``setting`` 中读取 ``endpoint_id`` 和 ``part_id``
-        写入 ``params["context"]``（网关链路透传保留），并完成网关注入
-        user → user_id 的审计映射。
+        For a request without a token the gateway passes the JSON body of the
+        client to ``dispatch_graphql`` as the parameters, so the incoming
+        ``context`` and ``metadata`` are client input and nothing of them is
+        copied. Identity comes only from ``context["user"]`` when the token
+        checker's ``proof`` on it verifies; otherwise the context holds no
+        identity key.
 
         Args:
             params: 请求参数字典，将被原地修改。
         """
+        incoming = params.get("context")
+        user = incoming.get("user") if isinstance(incoming, dict) else None
+        params.pop("metadata", None)
+
         endpoint_id = params.get("endpoint_id", self.setting.get("endpoint_id"))
-        part_id = params.get("metadata", {}).get(
-            "part_id",
-            params.get("part_id", self.setting.get("part_id")),
-        )
+        part_id = params.get("part_id", self.setting.get("part_id"))
+        context: Dict[str, Any] = {"endpoint_id": endpoint_id, "part_id": part_id}
+        if params.get("partition_key") is not None:
+            context["partition_key"] = params["partition_key"]
 
-        if params.get("context") is None:
-            params["context"] = {}
+        claims = verified_claims(user, Config.settings["jwt_secret"])
+        if claims:
+            context["user"] = claims
+            for key in ("user_id", "sub", "is_admin", "roles", "session_id", "username"):
+                if claims.get(key) is not None:
+                    context[key] = claims[key]
+            if claims.get("tenant_id") is not None:
+                context["tenant_id"] = claims["tenant_id"]
 
-        # 写入 context 默认值
-        if "endpoint_id" not in params["context"]:
-            params["context"]["endpoint_id"] = endpoint_id
-        if "part_id" not in params["context"]:
-            params["context"]["part_id"] = part_id
+        params["context"] = context
         if "connection_id" not in params:
             params["connection_id"] = self.setting.get("connection_id")
-
-        # Map gateway-injected user to user_id for audit
-        user = params["context"].get("user")
-        if user and not params["context"].get("user_id"):
-            if isinstance(user, dict):
-                raw_id = user.get("sub") or user.get("username") or user.get("user_id")
-            elif isinstance(user, str):
-                raw_id = user
-            else:
-                raw_id = None
-            if raw_id:
-                # Ensure user_id is a valid UUID for DB columns that require UUID type
-                try:
-                    import uuid as _uuid
-                    _uuid.UUID(str(raw_id))
-                    params["context"]["user_id"] = str(raw_id)
-                except (ValueError, AttributeError):
-                    # Non-UUID string — use a deterministic UUID
-                    import uuid as _uuid
-                    params["context"]["user_id"] = str(_uuid.uuid5(_uuid.NAMESPACE_DNS, str(raw_id)))
 
     def identity_graphql(self, **params: Dict[str, Any]) -> Any:
         """处理身份管理模块的 GraphQL 请求。

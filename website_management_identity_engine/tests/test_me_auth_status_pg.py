@@ -4,19 +4,37 @@ from __future__ import annotations
 
 import uuid
 
-from website_management_identity_engine.tests.conftest import assign_platform_role, insert_user
+from website_management_identity_engine.tests.conftest import (
+    assign_platform_role,
+    insert_membership,
+    insert_session,
+    insert_tenant,
+    insert_user,
+    proxy_event,
+    signed_token,
+)
 from website_management_identity_engine.tests.conftest import run_graphql as graphql
 
 ME_QUERY = "query { me { id username roles status } }"
 AUTH_STATUS_QUERY = "query { authStatus { isValid expiresAt user { id username } } }"
 
 
-def test_me_returns_the_account_and_its_role_codes(clean_tables):
-    user_id = uuid.uuid4()
+def _checked_user(authorizer, user_id, session_id):
+    """The checker's claims for one signed-in account, as the gateway hands them over."""
+    result = authorizer.verify_permission(
+        proxy_event(token=signed_token(user_id, session_id)), None
+    )
+    return result["requestContext"]["authorizer"]
+
+
+def test_me_returns_the_account_and_its_role_codes(clean_tables, authorizer):
+    user_id, session_id = uuid.uuid4(), uuid.uuid4()
     insert_user(user_id, "platform.admin")
     assign_platform_role(user_id)
+    insert_session(user_id, session_id)
+    user = _checked_user(authorizer, user_id, session_id)
 
-    data = graphql(ME_QUERY, {"user_id": str(user_id)})["data"]["me"]
+    data = graphql(ME_QUERY, {"user": user})["data"]["me"]
 
     assert data == {
         "id": str(user_id),
@@ -38,11 +56,15 @@ def test_me_is_null_for_an_unknown_user_id(clean_tables):
     assert data == {"me": None}
 
 
-def test_auth_status_for_a_signed_in_user(clean_tables):
-    user_id = uuid.uuid4()
+def test_auth_status_for_a_signed_in_user(clean_tables, authorizer):
+    user_id, session_id, tenant_id = uuid.uuid4(), uuid.uuid4(), uuid.uuid4()
+    insert_tenant(tenant_id)
     insert_user(user_id, "tenant.admin")
+    insert_session(user_id, session_id)
+    insert_membership(user_id, tenant_id, is_primary=True)
+    user = _checked_user(authorizer, user_id, session_id)
 
-    data = graphql(AUTH_STATUS_QUERY, {"user_id": str(user_id)})["data"]["authStatus"]
+    data = graphql(AUTH_STATUS_QUERY, {"user": user})["data"]["authStatus"]
 
     assert data == {
         "isValid": True,
