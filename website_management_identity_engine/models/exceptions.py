@@ -182,6 +182,17 @@ class AuthPasswordWeakError(BusinessModuleError):
         )
 
 
+class AuthPasswordReuseError(BusinessModuleError):
+    """密码与历史密码重复 (BIZ_AUTH_PASSWORD_REUSE)。"""
+
+    def __init__(self, message: Optional[str] = None, **kwargs: Any) -> None:
+        super().__init__(
+            message=message or "新密码不能与最近5次密码相同。",
+            error_code="BIZ_AUTH_PASSWORD_REUSE",
+            **kwargs,
+        )
+
+
 # ---------------------------------------------------------------------------
 # BIZ_USER_*  账户（user_engine 仍在抛出的类）
 # ---------------------------------------------------------------------------
@@ -194,6 +205,61 @@ class UserIllegalTransitionError(BusinessModuleError):
         super().__init__(
             message=message or "用户状态非法转换。",
             error_code="BIZ_USER_STATUS_ILLEGAL_TRANSITION",
+            **kwargs,
+        )
+
+
+class UserEmailDuplicatedError(BusinessModuleError):
+    """邮箱已被注册 (BIZ_USER_EMAIL_DUPLICATED, 100002)。"""
+
+    def __init__(self, message: Optional[str] = None, **kwargs: Any) -> None:
+        super().__init__(
+            message=message or "该邮箱已被注册。",
+            error_code="BIZ_USER_EMAIL_DUPLICATED",
+            **kwargs,
+        )
+
+
+class UserNameDuplicatedError(BusinessModuleError):
+    """用户名已被注册 (BIZ_USER_NAME_DUPLICATED, 100004)。"""
+
+    def __init__(self, message: Optional[str] = None, **kwargs: Any) -> None:
+        super().__init__(
+            message=message or "用户名已被注册。",
+            error_code="BIZ_USER_NAME_DUPLICATED",
+            **kwargs,
+        )
+
+
+class UserStatusConflictError(BusinessModuleError):
+    """用户状态冲突 (BIZ_USER_STATUS_CONFLICT, 100005)。"""
+
+    def __init__(self, message: Optional[str] = None, **kwargs: Any) -> None:
+        super().__init__(
+            message=message or "用户状态不允许此操作。",
+            error_code="BIZ_USER_STATUS_CONFLICT",
+            **kwargs,
+        )
+
+
+class UserValidationFailedError(BusinessModuleError):
+    """用户参数校验失败 (BIZ_USER_VALIDATION_FAILED)。"""
+
+    def __init__(self, message: Optional[str] = None, **kwargs: Any) -> None:
+        super().__init__(
+            message=message or "用户参数校验失败。",
+            error_code="BIZ_USER_VALIDATION_FAILED",
+            **kwargs,
+        )
+
+
+class UserAccountLockedError(BusinessModuleError):
+    """账户已锁定 (BIZ_USER_ACCOUNT_LOCKED, 100201)。"""
+
+    def __init__(self, message: Optional[str] = None, **kwargs: Any) -> None:
+        super().__init__(
+            message=message or "账户已被锁定。",
+            error_code="BIZ_USER_ACCOUNT_LOCKED",
             **kwargs,
         )
 

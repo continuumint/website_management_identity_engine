@@ -77,7 +77,7 @@ type AuthStatusType {
   user: UserType
 }
 
-"""身份管理模块的根 Mutations 类型（I-1.1：sign-in、MFA、会话）。"""
+"""身份管理模块的根 Mutations 类型（I-1.1：sign-in、MFA、会话；I-1.2：账户）。"""
 type Mutations {
   """Email + password sign-in; issues token pair or MFA step"""
   login(input: AuthLoginInput!): AuthLoginResultType!
@@ -105,6 +105,107 @@ type Mutations {
 
   """Re-authenticate and remove a TOTP factor"""
   disableMfa(idempotencyKey: ID!, input: MfaDisableInput!): Boolean!
+
+  """Administrator creates an ACTIVE account"""
+  createUser(
+    """幂等键"""
+    idempotencyKey: ID!
+
+    """管理员创建用户输入"""
+    input: UserAdminCreateInput!
+  ): UserType!
+
+  """Caller updates their own profile"""
+  updateUserProfile(
+    """幂等键"""
+    idempotencyKey: ID!
+
+    """更新输入"""
+    input: UserProfileUpdateInput!
+  ): UserType!
+
+  """Administrator updates an account"""
+  updateUserByAdmin(
+    """用户 ID"""
+    id: ID!
+
+    """幂等键"""
+    idempotencyKey: ID!
+
+    """更新输入"""
+    input: UserUpdateInput!
+  ): UserType!
+
+  """Administrator soft-deletes an account and ends its sessions"""
+  deleteUser(
+    """用户 ID"""
+    id: ID!
+
+    """幂等键"""
+    idempotencyKey: ID!
+  ): DeletePayloadType!
+
+  """Caller changes their own password"""
+  changePassword(
+    """幂等键"""
+    idempotencyKey: ID!
+
+    """修改密码输入"""
+    input: ChangePasswordInput!
+  ): UserType!
+
+  """Administrator sets a new password for an account"""
+  adminResetPassword(
+    """用户 ID"""
+    id: ID!
+
+    """幂等键"""
+    idempotencyKey: ID!
+
+    """新密码"""
+    newPassword: String!
+  ): UserType!
+
+  """Administrator sets an account ACTIVE"""
+  enableUser(
+    """用户 ID"""
+    id: ID!
+
+    """幂等键"""
+    idempotencyKey: ID!
+  ): UserType!
+
+  """Administrator sets an account DISABLED and ends its sessions"""
+  disableUser(
+    """用户 ID"""
+    id: ID!
+
+    """幂等键"""
+    idempotencyKey: ID!
+  ): UserType!
+
+  """Administrator sets a LOCKED account ACTIVE"""
+  unlockUser(
+    """用户 ID"""
+    id: ID!
+
+    """幂等键"""
+    idempotencyKey: ID!
+  ): UserType!
+
+  """
+  Platform administrator removes a factor of another account without its password
+  """
+  adminDisableMfa(
+    """MFA 因子 ID"""
+    factorId: ID!
+
+    """用户 ID"""
+    id: ID!
+
+    """幂等键"""
+    idempotencyKey: ID!
+  ): UserType!
 }
 
 type AuthLoginResultType {
@@ -184,4 +285,65 @@ input MfaVerifyInput {
 input MfaDisableInput {
   factorId: ID!
   password: String!
+}
+
+"""
+管理员创建用户输入。
+
+password 必填，按密码策略校验后作为初始密码；新账户状态为 ACTIVE
+（plan §8.3）。tenant_id 可选：平台管理员传入时新账户加入该租户；
+租户管理员不得传入，新账户加入其所选租户（plan §6）。
+"""
+input UserAdminCreateInput {
+  """用户名"""
+  username: String!
+
+  """显示名"""
+  displayName: String!
+
+  """邮箱"""
+  email: String!
+
+  """手机号"""
+  phone: String
+
+  """初始密码（需满足密码策略）"""
+  password: String!
+
+  """新账户加入的租户（仅平台管理员可传）"""
+  tenantId: ID
+
+  """职位"""
+  jobTitle: String
+}
+
+input UserProfileUpdateInput {
+  email: String
+  phone: String
+  displayName: String
+  avatarUrl: String
+}
+
+input UserUpdateInput {
+  username: String
+  email: String
+  phone: String
+  status: UserStatusEnum
+  securityLevel: Int
+  departmentId: ID
+
+  """职位"""
+  jobTitle: String
+  mfaEnabled: Boolean
+}
+
+type DeletePayloadType {
+  deletedId: ID!
+  deletedAt: DateTime!
+  success: Boolean!
+}
+
+input ChangePasswordInput {
+  currentPassword: String!
+  newPassword: String!
 }

@@ -12,6 +12,18 @@ from typing import Any, List
 
 import graphene
 
+from .mutations.accounts import (
+    AdminDisableMfa,
+    AdminResetPassword,
+    ChangePassword,
+    CreateUser,
+    DeleteUser,
+    DisableUser,
+    EnableUser,
+    UnlockUser,
+    UpdateUserByAdmin,
+    UpdateUserProfile,
+)
 from .mutations.sign_in import (
     DisableMfa,
     EnableMfa,
@@ -53,7 +65,7 @@ class Query(graphene.ObjectType):
 
 
 class Mutations(graphene.ObjectType):
-    """身份管理模块的根 Mutations 类型（I-1.1：sign-in、MFA、会话）。"""
+    """身份管理模块的根 Mutations 类型（I-1.1：sign-in、MFA、会话；I-1.2：账户）。"""
 
     login = Login.Field(
         required=True,
@@ -84,6 +96,37 @@ class Mutations(graphene.ObjectType):
     )
     disable_mfa = DisableMfa.Field(
         required=True, description="Re-authenticate and remove a TOTP factor"
+    )
+    create_user = CreateUser.Field(
+        required=True, description="Administrator creates an ACTIVE account"
+    )
+    update_user_profile = UpdateUserProfile.Field(
+        required=True, description="Caller updates their own profile"
+    )
+    update_user_by_admin = UpdateUserByAdmin.Field(
+        required=True, description="Administrator updates an account"
+    )
+    delete_user = DeleteUser.Field(
+        required=True, description="Administrator soft-deletes an account and ends its sessions"
+    )
+    change_password = ChangePassword.Field(
+        required=True, description="Caller changes their own password"
+    )
+    admin_reset_password = AdminResetPassword.Field(
+        required=True, description="Administrator sets a new password for an account"
+    )
+    enable_user = EnableUser.Field(
+        required=True, description="Administrator sets an account ACTIVE"
+    )
+    disable_user = DisableUser.Field(
+        required=True, description="Administrator sets an account DISABLED and ends its sessions"
+    )
+    unlock_user = UnlockUser.Field(
+        required=True, description="Administrator sets a LOCKED account ACTIVE"
+    )
+    admin_disable_mfa = AdminDisableMfa.Field(
+        required=True,
+        description="Platform administrator removes a factor of another account without its password",
     )
 
 

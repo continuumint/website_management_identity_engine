@@ -6,6 +6,7 @@ from __future__ import annotations
 import hashlib
 import importlib.util
 import pathlib
+import re
 
 from website_management_identity_engine import deploy
 
@@ -43,6 +44,16 @@ MUTATION_ACTIONS = [
     "enableMfa",
     "verifyMfa",
     "disableMfa",
+    "createUser",
+    "updateUserProfile",
+    "updateUserByAdmin",
+    "deleteUser",
+    "changePassword",
+    "adminResetPassword",
+    "enableUser",
+    "disableUser",
+    "unlockUser",
+    "adminDisableMfa",
 ]
 
 
@@ -52,21 +63,23 @@ def test_snapshot_lists_the_queries_and_the_mutation_root():
     assert "  me: UserType" in sdl
     assert "  authStatus: AuthStatusType" in sdl
     assert "type Mutations {" in sdl
-    mutation_root = sdl.split("type Mutations {", 1)[1].split("}", 1)[0]
-    listed = [
-        line.strip().split("(", 1)[0].split(":", 1)[0]
-        for line in mutation_root.splitlines()
-        if line.strip() and '"""' not in line
-    ]
+    # Field lines sit at two spaces; arguments and descriptions sit deeper.
+    mutation_root = sdl.split("type Mutations {", 1)[1].split("\n}\n", 1)[0]
+    without_descriptions = re.sub(r'""".*?"""', "", mutation_root, flags=re.S)
+    listed = re.findall(r"^  (\w+)(?:\(|:)", without_descriptions, flags=re.M)
     assert listed == MUTATION_ACTIONS
 
 
 def test_user_type_carries_no_pending_erasure_or_tenant_id():
+    """plan §5: the account row never stores its tenant; only ``UserAdminCreateInput``
+    names one to add the new account to."""
     sdl = SNAPSHOT.read_text(encoding="utf-8")
+    user_type = sdl.split("type UserType {", 1)[1].split("}", 1)[0]
 
     assert "PENDING_ERASURE" not in sdl
-    assert "tenantId" not in sdl
+    assert "tenantId" not in user_type
     assert "roles: [String]" in sdl
+    assert "tenantId: ID" in sdl.split("input UserAdminCreateInput {", 1)[1].split("}", 1)[0]
 
 
 def test_deploy_manifest_is_derived_from_the_schema():

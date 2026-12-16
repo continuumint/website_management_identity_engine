@@ -13,11 +13,19 @@ from typing import Any, Dict, List, Optional
 import pendulum
 from silvaengine_connections import ConnectionPoolManager
 from sqlalchemy import text
+from sqlalchemy.exc import IntegrityError
 
 from ..models.exceptions import (
+    UserAccountLockedError,
+    UserEmailDuplicatedError,
     UserIllegalTransitionError,
+    UserNameDuplicatedError,
     UserNotFoundError,
+    UserStatusConflictError,
+    UserValidationFailedError,
+    generate_uuid,
 )
+from ..utils.security import hash_password
 
 logger = logging.getLogger(__name__)
 
@@ -46,6 +54,62 @@ SQL_FIND_BY_EMAIL = """
 SELECT id FROM tenant_user
 WHERE email = :email AND deleted_at IS NULL
 LIMIT 1
+"""
+
+SQL_FIND_BY_USERNAME = """
+SELECT id FROM tenant_user
+WHERE username = :username AND deleted_at IS NULL
+LIMIT 1
+"""
+
+# plan §5：没有任何代码写 tenant_id 列，租户归属只记在 tenant_user_tenant。
+SQL_INSERT = """
+INSERT INTO tenant_user (
+    id, username, display_name, password_hash, password_salt, password_algo,
+    email, phone, status,
+    security_level, job_title,
+    created_by, created_at, updated_at
+) VALUES (
+    CAST(:id AS UUID), :username, :display_name, :password_hash, :password_salt, :password_algo,
+    :email, :phone, :status,
+    :security_level, :job_title,
+    CAST(:created_by AS UUID), :created_at, :updated_at
+)
+"""
+
+SQL_UPDATE = """
+UPDATE tenant_user SET
+    username = COALESCE(:username, username),
+    display_name = COALESCE(:display_name, display_name),
+    email = COALESCE(:email, email),
+    phone = COALESCE(:phone, phone),
+    status = COALESCE(:status, status),
+    security_level = COALESCE(:security_level, security_level),
+    department_id = COALESCE(CAST(:department_id AS UUID), department_id),
+    job_title = COALESCE(:job_title, job_title),
+    avatar_url = COALESCE(:avatar_url, avatar_url),
+    mfa_enabled = COALESCE(:mfa_enabled, mfa_enabled),
+    updated_by = CAST(:updated_by AS UUID),
+    updated_at = :updated_at
+WHERE id = CAST(:id AS UUID) AND deleted_at IS NULL
+"""
+
+SQL_SOFT_DELETE = """
+UPDATE tenant_user SET
+    deleted_at = :deleted_at,
+    status = 'DEACTIVATED',
+    updated_at = :updated_at
+WHERE id = CAST(:id AS UUID) AND deleted_at IS NULL
+"""
+
+SQL_UPDATE_PASSWORD = """
+UPDATE tenant_user SET
+    password_hash = :password_hash,
+    password_salt = :password_salt,
+    password_algo = :password_algo,
+    password_changed_at = :password_changed_at,
+    updated_at = :updated_at
+WHERE id = CAST(:id AS UUID) AND deleted_at IS NULL
 """
 
 SQL_UPDATE_STATUS = """
@@ -82,7 +146,7 @@ WHERE id = ANY(:ids) AND deleted_at IS NULL
 
 
 class UserRepository:
-    """对 ``tenant_user`` 表进行读取操作。"""
+    """对 ``tenant_user`` 表进行 CRUD 操作。"""
 
     POOL = POOL
 
@@ -134,6 +198,169 @@ class UserRepository:
         return str(row["id"]) if row else None
 
     @staticmethod
+    def find_by_username(username: str) -> Optional[str]:
+        """根据 username 检查是否已存在，返回 id。"""
+        if not username:
+            return None
+        with ConnectionPoolManager().connection(UserRepository.POOL) as conn:
+            row = (
+                conn.execute(text(SQL_FIND_BY_USERNAME), {"username": username})
+                .mappings()
+                .first()
+            )
+        return str(row["id"]) if row else None
+
+    @staticmethod
+    def insert(data: Dict[str, Any]) -> Dict[str, Any]:
+        """插入新用户。"""
+        email = data.get("email")
+        username = data.get("username")
+        password = data.get("password")
+
+        if not email:
+            raise UserValidationFailedError(message="邮箱不能为空。")
+        if not username:
+            raise UserValidationFailedError(message="用户名不能为空。")
+        if not password:
+            raise UserValidationFailedError(message="密码不能为空。")
+
+        # 检查邮箱重复
+        existing_email = UserRepository.find_by_email(email)
+        if existing_email:
+            raise UserEmailDuplicatedError(email=email)
+
+        # 检查用户名重复
+        existing_username = UserRepository.find_by_username(username)
+        if existing_username:
+            raise UserNameDuplicatedError(username=username)
+
+        now = pendulum.now("UTC")
+        user_id = data.get("id") or generate_uuid()
+
+        status = data.get("status") or "PENDING"
+        if hasattr(status, "value"):
+            status = status.value
+
+        # Argon2id hash is self-describing: $argon2id$v=19$m=65536,t=3,p=4$<salt>$<hash>
+        # Split by $: ['', 'argon2id', 'v=19', 'm=65536,t=3,p=4', '<salt>', '<hash>']
+        password_hash = hash_password(password)
+        parts = password_hash.split("$")
+        password_salt = parts[4] if len(parts) >= 6 else ""
+
+        params = {
+            "id": user_id,
+            "username": username,
+            "display_name": data.get("display_name") or username,
+            "password_hash": password_hash,
+            "password_salt": password_salt,
+            "password_algo": "ARGON2ID",
+            "email": email,
+            "phone": data.get("phone"),
+            "status": status,
+            "security_level": data.get("security_level", 0),
+            "job_title": data.get("job_title"),
+            "created_by": data.get("created_by"),
+            "created_at": now,
+            "updated_at": now,
+        }
+
+        with ConnectionPoolManager().connection(UserRepository.POOL) as conn:
+            try:
+                conn.execute(text(SQL_INSERT), params)
+            except IntegrityError as exc:
+                # P0-3: partial unique index (email) WHERE
+                # deleted_at IS NULL 并发注册双写时由 DB 约束兜底，
+                # 先查后写的应用层检查在此竞态下不可靠。
+                # 用户名唯一约束冲突仍走 ``UserNameDuplicatedError``。
+                constraint_msg = str(getattr(exc, "orig", exc)).lower()
+                if "username" in constraint_msg:
+                    raise UserNameDuplicatedError(username=username)
+                if "email" in constraint_msg or "uq_tenant_user_email_active" in constraint_msg:
+                    raise UserEmailDuplicatedError(email=email)
+                raise UserEmailDuplicatedError(email=email)
+
+        result = UserRepository.find_by_id(user_id)
+        return result if result else {"id": user_id}
+
+    @staticmethod
+    def update(
+        user_id: str,
+        update_data: Dict[str, Any],
+    ) -> Dict[str, Any]:
+        """更新用户。"""
+        existing = UserRepository.find_by_id(user_id)
+        if not existing:
+            raise UserNotFoundError(user_id=user_id)
+
+        now = pendulum.now("UTC")
+
+        status = update_data.get("status")
+        if hasattr(status, "value"):
+            status = status.value
+
+        mfa_enabled = update_data.get("mfa_enabled")
+        if hasattr(mfa_enabled, "value"):
+            mfa_enabled = mfa_enabled.value
+
+        params: Dict[str, Any] = {
+            "id": user_id,
+            "username": update_data.get("username"),
+            "display_name": update_data.get("display_name"),
+            "email": update_data.get("email"),
+            "phone": update_data.get("phone"),
+            "status": status,
+            "security_level": update_data.get("security_level"),
+            "department_id": update_data.get("department_id"),
+            "job_title": update_data.get("job_title"),
+            "avatar_url": update_data.get("avatar_url"),
+            "mfa_enabled": mfa_enabled,
+            "updated_by": update_data.get("updated_by"),
+            "updated_at": now,
+        }
+
+        with ConnectionPoolManager().connection(UserRepository.POOL) as conn:
+            try:
+                conn.execute(text(SQL_UPDATE), params)
+            except IntegrityError as exc:
+                # P0-3: UpdateUserProfile/UpdateUserByAdmin 改邮箱时同样由
+                # partial unique index 兜底，并发改同邮箱时转业务异常。
+                constraint_msg = str(getattr(exc, "orig", exc)).lower()
+                new_email = update_data.get("email") or existing.get("email")
+                new_username = update_data.get("username") or existing.get("username")
+                if "username" in constraint_msg:
+                    raise UserNameDuplicatedError(username=new_username)
+                raise UserEmailDuplicatedError(email=new_email)
+
+        result = UserRepository.find_by_id(user_id)
+        return result if result else {"id": user_id}
+
+    @staticmethod
+    def soft_delete(
+        user_id: str,
+        deleted_by: str,
+    ) -> bool:
+        """软删除用户；会话撤销与角色解绑由 ``_cascade_perm_cleanup_for_deleted_user`` 承担。"""
+        existing = UserRepository.find_by_id(user_id)
+        if not existing:
+            raise UserNotFoundError(user_id=user_id)
+        if existing.get("status") == "DEACTIVATED":
+            raise UserStatusConflictError(
+                message=f"用户 {user_id} 已注销，不可重复操作。"
+            )
+
+        now = pendulum.now("UTC")
+        with ConnectionPoolManager().connection(UserRepository.POOL) as conn:
+            result = conn.execute(
+                text(SQL_SOFT_DELETE),
+                {
+                    "id": user_id,
+                    "deleted_at": now,
+                    "updated_at": now,
+                },
+            )
+        return result.rowcount > 0
+
+    @staticmethod
     def update_status(user_id: str, new_status: str, updated_by: str) -> bool:
         """更新账户状态，按 PRD-08 §5.3 校验状态转换合法性。"""
         existing = UserRepository.find_by_id(user_id)
@@ -168,5 +395,36 @@ class UserRepository:
             result = conn.execute(
                 text(SQL_UPDATE_LAST_LOGIN),
                 {"id": user_id, "last_login_at": now, "updated_at": now},
+            )
+        return result.rowcount > 0
+
+    @staticmethod
+    def update_password(
+        user_id: str,
+        new_password: str,
+    ) -> bool:
+        """更新用户密码哈希。"""
+        existing = UserRepository.find_by_id(user_id)
+        if not existing:
+            raise UserNotFoundError(user_id=user_id)
+
+        if existing.get("status") == "LOCKED":
+            raise UserAccountLockedError(user_id=user_id)
+
+        now = pendulum.now("UTC")
+        new_hash = hash_password(new_password)
+        parts = new_hash.split("$")
+        new_salt = parts[4] if len(parts) >= 6 else ""
+        with ConnectionPoolManager().connection(UserRepository.POOL) as conn:
+            result = conn.execute(
+                text(SQL_UPDATE_PASSWORD),
+                {
+                    "id": user_id,
+                    "password_hash": new_hash,
+                    "password_salt": new_salt,
+                    "password_algo": "ARGON2ID",
+                    "password_changed_at": now,
+                    "updated_at": now,
+                },
             )
         return result.rowcount > 0

@@ -169,3 +169,26 @@ def is_tenant_admin(info: Any, tenant_id: str) -> bool:
         logger.warning("is_tenant_admin lookup failed", exc_info=True)
         return False
     return row is not None
+
+
+def tenant_admin_over_user(info: Any, user_id: str) -> bool:
+    """Plan §6: ``True`` when a tenant admin of the selected tenant may act on
+    ``user_id``: the account is an ACTIVE member of that tenant and holds no
+    platform role."""
+    tenant_id = (info.context or {}).get("tenant_id")
+    if not user_id or not tenant_id or not is_tenant_admin(info, tenant_id):
+        return False
+    try:
+        with ConnectionPoolManager().connection(POOL) as conn:
+            row = (
+                conn.execute(
+                    text(SQL_ACTIVE_MEMBERSHIP),
+                    {"user_id": user_id, "tenant_id": tenant_id},
+                )
+                .mappings()
+                .first()
+            )
+    except Exception:
+        logger.warning("tenant_admin_over_user lookup failed", exc_info=True)
+        return False
+    return row is not None and not load_platform_roles(user_id)

@@ -7,6 +7,8 @@ in this package import from here via relative imports (``.user``).
 
 from __future__ import annotations
 
+from typing import Any, Dict, Optional
+
 import graphene
 from silvaengine_utility import ensure_datetime
 
@@ -28,6 +30,12 @@ class UserStatusEnum(graphene.Enum):
 # ---------------------------------------------------------------------------
 # User main output type (PRD-08 §A5.3)
 # ---------------------------------------------------------------------------
+
+
+class DeletePayloadType(graphene.ObjectType):
+    deleted_id = graphene.ID(required=True)
+    deleted_at = graphene.DateTime(required=True)
+    success = graphene.Boolean(required=True)
 
 
 class UserType(graphene.ObjectType):
@@ -157,3 +165,57 @@ class UserType(graphene.ObjectType):
                 root, "updatedAt", None
             )
         return ensure_datetime(val) if val is not None else None
+
+    @classmethod
+    def from_model(cls, row: Optional[Dict[str, Any]]) -> Dict[str, Any]:
+        """Map a DB row dict (snake_case column names) to a GraphQL field dict.
+
+        - Converts id/created_by/department_id to str.
+        - Excludes password_hash (never exposed in output).
+        """
+        data = dict(row or {})
+        data.pop("password_hash", None)
+        for id_field in ("id", "created_by", "department_id"):
+            if id_field in data and data[id_field] is not None:
+                data[id_field] = str(data[id_field])
+        return data
+
+
+# ---------------------------------------------------------------------------
+# Account inputs (plan §8.3)
+# ---------------------------------------------------------------------------
+
+
+class UserProfileUpdateInput(graphene.InputObjectType):
+    email = graphene.String()
+    phone = graphene.String()
+    display_name = graphene.String()
+    avatar_url = graphene.String()
+
+
+class UserUpdateInput(graphene.InputObjectType):
+    username = graphene.String()
+    email = graphene.String()
+    phone = graphene.String()
+    status = UserStatusEnum()
+    security_level = graphene.Int()
+    department_id = graphene.ID()
+    job_title = graphene.String(description="职位")
+    mfa_enabled = graphene.Boolean()
+
+
+class UserAdminCreateInput(graphene.InputObjectType):
+    """管理员创建用户输入。
+
+    password 必填，按密码策略校验后作为初始密码；新账户状态为 ACTIVE
+    （plan §8.3）。tenant_id 可选：平台管理员传入时新账户加入该租户；
+    租户管理员不得传入，新账户加入其所选租户（plan §6）。
+    """
+
+    username = graphene.String(required=True, description="用户名")
+    display_name = graphene.String(required=True, description="显示名")
+    email = graphene.String(required=True, description="邮箱")
+    phone = graphene.String(description="手机号")
+    password = graphene.String(required=True, description="初始密码（需满足密码策略）")
+    tenant_id = graphene.ID(description="新账户加入的租户（仅平台管理员可传）")
+    job_title = graphene.String(description="职位")

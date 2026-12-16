@@ -183,3 +183,13 @@ class MfaVerifyInput(graphene.InputObjectType):
 class MfaDisableInput(graphene.InputObjectType):
     factor_id = graphene.ID(required=True)
     password = graphene.String(required=True)
+
+
+# ---------------------------------------------------------------------------
+# Password input
+# ---------------------------------------------------------------------------
+
+
+class ChangePasswordInput(graphene.InputObjectType):
+    current_password = graphene.String(required=True)
+    new_password = graphene.String(required=True)
