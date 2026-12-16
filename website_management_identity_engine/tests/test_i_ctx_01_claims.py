@@ -139,8 +139,10 @@ def test_i_ctx_01_only_a_valid_platform_role_assignment_makes_an_admin(clean_tab
         )
 
     assert load_platform_roles(str(user_id)) == []
-    with pytest.raises(PermissionError, match="no usable tenant membership"):
-        authorizer.verify_permission(proxy_event(token=token), None)
+    claims = checked_claims(authorizer.verify_permission(proxy_event(token=token), None))
+    assert claims["is_admin"] is False
+    assert claims["roles"] == []
+    assert "tenant_id" not in claims
 
     with ConnectionPoolManager().connection("postgres_main") as conn:
         conn.execute(
@@ -153,3 +155,17 @@ def test_i_ctx_01_only_a_valid_platform_role_assignment_makes_an_admin(clean_tab
 
     claims = checked_claims(authorizer.verify_permission(proxy_event(token=token), None))
     assert claims["is_admin"] is True
+
+
+def test_i_ctx_01_assignment_that_has_not_started_makes_no_admin(clean_tables, authorizer):
+    user_id, session_id = uuid.uuid4(), uuid.uuid4()
+    insert_user(user_id, "platform.admin")
+    insert_session(user_id, session_id)
+    assign_platform_role(user_id, valid_from=datetime.now(timezone.utc) + timedelta(days=1))
+
+    assert load_platform_roles(str(user_id)) == []
+    claims = checked_claims(
+        authorizer.verify_permission(proxy_event(token=signed_token(user_id, session_id)), None)
+    )
+    assert claims["is_admin"] is False
+    assert claims["roles"] == []

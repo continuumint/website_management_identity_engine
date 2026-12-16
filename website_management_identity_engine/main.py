@@ -12,13 +12,74 @@ import logging
 from typing import Any, Dict, List, Optional
 
 from graphene import Schema
-from silvaengine_utility import Graphql
+from graphql import GraphQLError
+from silvaengine_utility import Graphql, HttpResponse, Invoker, Serializer
+from sqlalchemy.exc import DBAPIError
+
+from silvaengine_connections.exceptions import ConnectionError as PoolConnectionError
 
 from .authorizer import verified_claims
 from .handlers.config import Config
+from .models.exceptions import BusinessModuleError
 from .schema import Query, type_class
 
 logger = logging.getLogger(__name__)
+
+#: The only text a client reads for an error that is not a ``BusinessModuleError``.
+INTERNAL_ERROR = "Internal error"
+
+
+def _location(error: GraphQLError) -> str:
+    """Where in the request an error happened: the field path, or the document position."""
+    if error.path:
+        return "/".join(str(item) for item in error.path)
+    positions = ", ".join(f"{item.line}:{item.column}" for item in error.locations or ())
+    return f"document {positions}" if positions else "document"
+
+
+def log_internal_error(where: str, error: BaseException, logger: logging.Logger) -> None:
+    """Write an error's details to the server log without the values it was given.
+
+    A database failure reaches this as a ``DBAPIError`` or as the connection
+    pool's ``ConnectionError`` around one; their text repeats the statement with
+    its values and the bound parameters. Only the first line is written: the
+    driver's class and message, with the SQLSTATE when the driver reports one.
+    """
+    if isinstance(error, (DBAPIError, PoolConnectionError)):
+        logger.error(
+            "%s: %s (SQLSTATE %s)",
+            where,
+            str(error).splitlines()[0],
+            getattr(getattr(error, "orig", None), "pgcode", None),
+        )
+        return
+    logger.error(
+        "%s: %s: %s",
+        where,
+        type(error).__name__,
+        error,
+        exc_info=(type(error), error, error.__traceback__),
+    )
+
+
+def client_error(error: GraphQLError, logger: logging.Logger) -> Dict[str, str]:
+    """The ``errors`` entry a client receives for one GraphQL error.
+
+    A ``BusinessModuleError`` raised by a resolver keeps its message, which is
+    written for the client. Every other error is ``INTERNAL_ERROR``; its details
+    go to the server log. The text of an error raised before execution (parse,
+    validation, variable coercion) repeats the client's document and variable
+    values, so only its position is logged.
+    """
+    original = error.original_error
+    if isinstance(original, BusinessModuleError):
+        return {"message": str(original)}
+    where = f"GraphQL error at {_location(error)}"
+    if error.path:
+        log_internal_error(where, original if original is not None else error, logger)
+    else:
+        logger.warning("%s: %s before execution", where, type(error).__name__)
+    return {"message": INTERNAL_ERROR}
 
 
 def _operation_actions(schema: Schema, operation: str) -> List[Dict[str, str]]:
@@ -91,9 +152,11 @@ class IdentityEngine(Graphql):
             logger: 日志记录器实例。
             **setting: gateway 注入的运行时配置字典。
         """
+        # 共享基类在 GraphQL 出错时把查询与变量写进日志，除非 debug_mode 关闭；
+        # 变量里有登录口令，所以本模块默认关闭。
+        setting.setdefault("debug_mode", False)
         Graphql.__init__(self, logger, **setting)
 
-        # 初始化配置容器
         Config.initialize(logger, **setting)
 
         self.logger = logger
@@ -136,22 +199,14 @@ class IdentityEngine(Graphql):
             params["connection_id"] = self.setting.get("connection_id")
 
     def identity_graphql(self, **params: Dict[str, Any]) -> Any:
-        """处理身份管理模块的 GraphQL 请求。
-
-        应用 context 默认值后，
-        使用构建好的 schema 执行 GraphQL 查询。
+        """处理身份管理模块的 GraphQL 请求：先定 context，再交给 ``execute``。
 
         Args:
             **params: 请求参数字典，包含 query、variables 等。
 
         Returns:
-            GraphQL 执行结果。
+            网关响应字典（``statusCode`` 与 JSON 文本 ``body``）。
         """
-        try:
-            self._apply_partition_defaults(params)
-        except ValueError as e:
-            return Graphql.error_response(errors=str(e), status_code=400)
-
         query = params.get("query")
         if not query or not str(query).strip():
             return Graphql.error_response(
@@ -159,14 +214,60 @@ class IdentityEngine(Graphql):
             )
 
         try:
+            self._apply_partition_defaults(params)
             schema = self.__class__.build_graphql_schema()
-        except Exception as e:
-            self.logger.error(f"Failed to build GraphQL schema: {e}", exc_info=True)
-            return Graphql.error_response(
-                errors=f"Schema build failed: {e}",
-                status_code=500,
-            )
+        except Exception as error:
+            log_internal_error("identity_graphql failed before execution", error, self.logger)
+            return Graphql.error_response(errors=INTERNAL_ERROR, status_code=500)
         return self.execute(schema, **params)
+
+    def execute(self, schema: Schema, **params: Dict[str, Any]) -> Any:
+        """Run one GraphQL request and shape the answer for the client.
+
+        The flow of ``Graphql.execute`` without subscriptions: the context of
+        the base class, the variables with their Decimal values converted, and
+        the execution through ``Invoker.sync_call_async_compatible``. Errors are
+        formatted here, through ``client_error``.
+        """
+        context: Dict[str, Any] = {
+            "logger": self.logger,
+            "setting": self.setting,
+            "aws_api_key": params.get("api_key"),
+            "aws_api_stage": params.get("stage"),
+            "aws_api_area": params.get("area"),
+            "endpoint_id": params.get("endpoint_id"),
+            "connection_id": params.get("connection_id"),
+            "aws_lambda_arn": params.get("aws_lambda_arn"),
+        }
+        context.update(params.get("context") or {})
+        variable_values = Serializer.json_handler.convert_decimal_to_number(
+            params.get("variables", {})
+        )
+        try:
+            result = Invoker.sync_call_async_compatible(
+                schema.execute_async(
+                    params.get("query"),
+                    context_value=context,
+                    variable_values=variable_values,
+                    operation_name=params.get("operation_name"),
+                )
+            )
+        except Exception as error:
+            log_internal_error("GraphQL execution failed", error, self.logger)
+            return Graphql.error_response(errors=INTERNAL_ERROR, status_code=500)
+
+        if not result:
+            return Graphql.error_response(errors=INTERNAL_ERROR, status_code=500)
+        if result.errors:
+            body: Dict[str, Any] = {
+                "errors": [client_error(error, self.logger) for error in result.errors]
+            }
+            if result.data is not None:
+                body["data"] = result.data
+            return HttpResponse.format_response(body, 200)
+        if result.data is not None:
+            return Graphql.success_response(data=result.data)
+        return Graphql.error_response(errors=INTERNAL_ERROR, status_code=500)
 
     @classmethod
     def build_graphql_schema(cls) -> Schema:
