@@ -35,6 +35,9 @@ def test_snapshot_equals_the_export_script_output():
 
 
 MUTATION_ACTIONS = [
+    # I-1.4 appends its role mutations first, from the mixin on ``Mutations``.
+    "assignUserRole",
+    "revokeUserRole",
     "login",
     "loginWithMfa",
     "refreshToken",
@@ -54,6 +57,10 @@ MUTATION_ACTIONS = [
     "disableUser",
     "unlockUser",
     "adminDisableMfa",
+    "registerTenant",
+    "addUserToTenant",
+    "updateUserTenantStatus",
+    "removeUserFromTenant",
 ]
 
 
@@ -91,5 +98,14 @@ def test_deploy_manifest_is_derived_from_the_schema():
     )
     assert route["dispatch"] == "website_management_identity_engine.main:dispatch_graphql"
     assert route["methods"] == ["POST"]
-    assert [entry["action"] for entry in route["query"]] == ["me", "authStatus"]
+    assert [entry["action"] for entry in route["query"]] == [
+        # I-1.4 appends its role queries first, from the mixin on ``Query``.
+        "roles",
+        "userRoles",
+        "me",
+        "authStatus",
+        "activeTenants",
+        "userTenants",
+        "tenantMembers",
+    ]
     assert [entry["action"] for entry in route["mutation"]] == MUTATION_ACTIONS

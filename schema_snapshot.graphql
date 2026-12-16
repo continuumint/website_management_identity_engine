@@ -27,11 +27,70 @@ enum MfaTypeEnum {
 camelCase action 名（gateway 自动转换）。
 """
 type Query {
+  """平台角色列表（仅平台管理员）"""
+  roles(filter: RoleFilterInput, first: Int, after: String): RoleConnectionType
+
+  """账户持有的角色 code（仅平台管理员）"""
+  userRoles(userId: ID!): [String]
+
   """获取当前登录用户"""
   me: UserType
 
   """检查当前 Token 是否有效（§10.4 API-AUTH-013）"""
   authStatus: AuthStatusType
+
+  """可选租户清单（plan §8.1，I-1.3）"""
+  activeTenants(limit: Int, offset: Int): TenantListConnectionType
+
+  """某用户的多租户成员关系（plan §8.1，I-1.3）"""
+  userTenants(userId: ID!, limit: Int, offset: Int): UserTenantMembershipListConnectionType
+
+  """目标租户的成员列表（plan §8.1，I-1.3）"""
+  tenantMembers(tenantId: ID!, limit: Int, offset: Int): TenantMemberListConnectionType
+}
+
+type RoleConnectionType {
+  edges: [RoleEdgeType!]!
+  pageInfo: PageInfoType!
+  totalCount: Int!
+}
+
+type RoleEdgeType {
+  node: RoleType!
+  cursor: String!
+}
+
+type RoleType {
+  id: ID!
+  code: String!
+  name: String!
+  description: String
+  isPreset: Boolean!
+  dataScope: String!
+  status: String!
+  createdAt: DateTime!
+  updatedAt: DateTime!
+}
+
+"""
+The `DateTime` scalar type represents a DateTime
+value as specified by
+[iso8601](https://en.wikipedia.org/wiki/ISO_8601).
+"""
+scalar DateTime
+
+"""Relay PageInfo 标准结构（与各模块既有定义保持一致）。"""
+type PageInfoType {
+  hasNextPage: Boolean!
+  hasPreviousPage: Boolean!
+  startCursor: String
+  endCursor: String
+}
+
+input RoleFilterInput {
+  status: String
+  code: String
+  name: String
 }
 
 type UserType {
@@ -59,13 +118,6 @@ type UserType {
 }
 
 """
-The `DateTime` scalar type represents a DateTime
-value as specified by
-[iso8601](https://en.wikipedia.org/wiki/ISO_8601).
-"""
-scalar DateTime
-
-"""
 当前认证状态（前端路由守卫使用，PRD-08 §A5.3）。
 
 ``isValid`` 表示当前 Token 是否有效；``user`` 为当前用户；
@@ -77,8 +129,95 @@ type AuthStatusType {
   user: UserType
 }
 
-"""身份管理模块的根 Mutations 类型（I-1.1：sign-in、MFA、会话；I-1.2：账户）。"""
+"""Page of ``activeTenants`` rows."""
+type TenantListConnectionType {
+  items: [TenantOptionType!]!
+  total: Int!
+  limit: Int!
+  offset: Int!
+}
+
+"""
+One row of ``activeTenants``: the partition id, its name and whether it
+is the caller's primary membership (plan §8.1).
+"""
+type TenantOptionType {
+  id: ID!
+  tenantName: String!
+  isPrimary: Boolean!
+}
+
+"""Page of ``userTenants`` rows."""
+type UserTenantMembershipListConnectionType {
+  items: [UserTenantMembershipType!]!
+  total: Int!
+  limit: Int!
+  offset: Int!
+}
+
+"""用户 ↔ 租户 成员关系（参考 ``types/user.py`` 保持不变）."""
+type UserTenantMembershipType {
+  id: ID!
+  tenantId: ID!
+  userId: ID!
+  isPrimary: Boolean!
+
+  """ACTIVE/PENDING/SUSPENDED"""
+  status: String!
+  joinedAt: DateTime!
+}
+
+"""Page of ``tenantMembers`` rows."""
+type TenantMemberListConnectionType {
+  items: [TenantMemberType!]!
+  total: Int!
+  limit: Int!
+  offset: Int!
+}
+
+"""
+One row of ``tenantMembers``: the membership plus the account it names.
+"""
+type TenantMemberType {
+  """成员关系行 ID"""
+  id: ID!
+  user: UserType!
+  isPrimary: Boolean!
+
+  """成员关系状态 ACTIVE/PENDING/SUSPENDED"""
+  status: String!
+  joinedAt: DateTime!
+}
+
+"""
+身份管理模块的根 Mutations 类型（I-1.1：sign-in、MFA、会话；I-1.2：账户；
+I-1.3：租户与成员；I-1.4：平台角色）。
+"""
 type Mutations {
+  """平台管理员分配平台角色"""
+  assignUserRole(
+    """幂等键"""
+    idempotencyKey: ID!
+
+    """角色 ID"""
+    roleId: ID!
+
+    """用户 ID"""
+    userId: ID!
+  ): UserType!
+
+  """平台管理员撤收平台角色"""
+  revokeUserRole(
+    """幂等键"""
+    idempotencyKey: ID!
+
+    """角色 ID"""
+    roleId: ID!
+
+    """用户 ID"""
+    userId: ID!
+  ): UserType!
+
   """Email + password sign-in; issues token pair or MFA step"""
   login(input: AuthLoginInput!): AuthLoginResultType!
 
@@ -206,6 +345,55 @@ type Mutations {
     """幂等键"""
     idempotencyKey: ID!
   ): UserType!
+
+  """
+  Platform administrator registers a gateway partition as a tenant (package I-1.3)
+  """
+  registerTenant(
+    """幂等键"""
+    idempotencyKey: ID!
+
+    """租户 ID（网关 Part-Id，UUID）"""
+    partId: ID!
+
+    """租户名称"""
+    tenantName: String!
+  ): TenantType!
+
+  """
+  Administrator adds an account to the tenant as an ACTIVE member (package I-1.3)
+  """
+  addUserToTenant(
+    """幂等键"""
+    idempotencyKey: ID!
+
+    """目标租户 ID"""
+    tenantId: ID!
+
+    """目标用户 ID"""
+    userId: ID!
+  ): UserTenantMembershipType!
+
+  """Administrator sets a membership ACTIVE or SUSPENDED (package I-1.3)"""
+  updateUserTenantStatus(
+    """幂等键"""
+    idempotencyKey: ID!
+
+    """状态修改输入"""
+    input: UserTenantStatusUpdateInput!
+  ): UserTenantMembershipType!
+
+  """Administrator removes a member of the tenant (package I-1.3)"""
+  removeUserFromTenant(
+    """幂等键"""
+    idempotencyKey: ID!
+
+    """目标租户 ID"""
+    tenantId: ID!
+
+    """目标用户 ID"""
+    userId: ID!
+  ): Boolean!
 }
 
 type AuthLoginResultType {
@@ -346,4 +534,28 @@ type DeletePayloadType {
 input ChangePasswordInput {
   currentPassword: String!
   newPassword: String!
+}
+
+"""One row of the tenant registry ``tenant_tenant``."""
+type TenantType {
+  id: ID!
+  tenantName: String!
+
+  """ACTIVE/INACTIVE"""
+  status: String!
+  createdBy: ID!
+  createdAt: DateTime!
+  updatedAt: DateTime!
+}
+
+"""成员关系状态修改输入（参考 ``types/user.py``；状态仅 ACTIVE/SUSPENDED）。"""
+input UserTenantStatusUpdateInput {
+  """用户 ID"""
+  userId: ID!
+
+  """租户 ID"""
+  tenantId: ID!
+
+  """ACTIVE/SUSPENDED"""
+  status: String!
 }
