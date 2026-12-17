@@ -25,6 +25,7 @@ from ..models.exceptions import (
     UserValidationFailedError,
     generate_uuid,
 )
+from .tenant import _fetch_page
 from ..utils.security import hash_password
 
 logger = logging.getLogger(__name__)
@@ -143,6 +144,37 @@ SELECT id, username, display_name, password_hash, email, phone, status, security
 FROM tenant_user
 WHERE id = ANY(:ids) AND deleted_at IS NULL
 """
+
+SQL_ACCOUNT_COLUMNS = (
+    "u.id, u.username, u.display_name, u.email, u.phone, u.status, u.security_level, "
+    "u.department_id, u.job_title, u.mfa_enabled, u.last_login_at, u.email_verified, "
+    "u.avatar_url, u.created_by, u.created_at, u.updated_at, u.is_deleted"
+)
+
+SQL_ACCOUNT_PAGE = (
+    "SELECT " + SQL_ACCOUNT_COLUMNS + " FROM tenant_user u "
+    "WHERE u.deleted_at IS NULL{extra} "
+    "ORDER BY u.created_at DESC, u.id LIMIT :limit OFFSET :offset"
+)
+
+SQL_ACCOUNT_COUNT = (
+    "SELECT count(*) AS total FROM tenant_user u WHERE u.deleted_at IS NULL{extra}"
+)
+
+SQL_ACCOUNT_ROLE_EXISTS = (
+    "EXISTS (SELECT 1 FROM tenant_perm_user_role ur "
+    "JOIN tenant_perm_role r ON r.id = ur.role_id "
+    "WHERE ur.user_id = u.id AND r.code = :role_code "
+    "AND r.tenant_id IS NULL AND r.deleted_at IS NULL AND r.status = 'ACTIVE' "
+    "AND (ur.valid_from IS NULL OR ur.valid_from <= NOW()) "
+    "AND (ur.valid_to IS NULL OR ur.valid_to > NOW()))"
+)
+
+SQL_ACCOUNT_TENANT_EXISTS = (
+    "EXISTS (SELECT 1 FROM tenant_user_tenant ut "
+    "WHERE ut.user_id = u.id AND ut.tenant_id = CAST(:tenant_id AS UUID) "
+    "AND ut.status IN ('ACTIVE', 'SUSPENDED'))"
+)
 
 
 class UserRepository:
@@ -428,3 +460,50 @@ class UserRepository:
                 },
             )
         return result.rowcount > 0
+
+    @staticmethod
+    def list_accounts(
+        *,
+        scope: str,
+        limit: int,
+        offset: int,
+        status: Optional[str] = None,
+        search: Optional[str] = None,
+        role_code: Optional[str] = None,
+        tenant_id: Optional[str] = None,
+    ) -> Dict[str, Any]:
+        if scope not in ("platform", "tenant"):
+            raise UserValidationFailedError(message="不支持的查询范围。")
+        conds = ""
+        params: Dict[str, Any] = {"limit": limit, "offset": offset}
+        if status:
+            if hasattr(status, "value"):
+                status = status.value
+            conds += " AND u.status = :status"
+            params["status"] = status
+        if search:
+            escaped = (
+                str(search)
+                .replace("\\", "\\\\")
+                .replace("%", "\\%")
+                .replace("_", "\\_")
+            )
+            conds += (
+                " AND (u.username ILIKE :search OR u.display_name ILIKE :search "
+                "OR u.email ILIKE :search)"
+            )
+            params["search"] = f"%{escaped}%"
+        if role_code:
+            conds += " AND " + SQL_ACCOUNT_ROLE_EXISTS
+            params["role_code"] = role_code
+        if scope == "tenant":
+            if not tenant_id:
+                raise UserValidationFailedError(message="缺少租户上下文。")
+            conds += " AND " + SQL_ACCOUNT_TENANT_EXISTS
+        elif tenant_id:
+            conds += " AND " + SQL_ACCOUNT_TENANT_EXISTS
+        params["tenant_id"] = tenant_id
+        rows_sql = SQL_ACCOUNT_PAGE.format(extra=conds)
+        count_sql = SQL_ACCOUNT_COUNT.format(extra=conds)
+        with ConnectionPoolManager().connection(UserRepository.POOL) as conn:
+            return _fetch_page(conn, rows_sql, count_sql, params)

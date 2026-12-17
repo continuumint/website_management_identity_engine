@@ -69,6 +69,10 @@ def test_snapshot_lists_the_queries_and_the_mutation_root():
 
     assert "  me: UserType" in sdl
     assert "  authStatus: AuthStatusType" in sdl
+    assert re.search(r"^\s*users\([^)]*\): UserListConnectionType", sdl, re.M)
+    assert re.search(
+        r"^\s*userSummaryByEmail\([^)]*\): UserSummaryByEmailType", sdl, re.M
+    )
     assert "type Mutations {" in sdl
     # Field lines sit at two spaces; arguments and descriptions sit deeper.
     mutation_root = sdl.split("type Mutations {", 1)[1].split("\n}\n", 1)[0]
@@ -104,6 +108,8 @@ def test_deploy_manifest_is_derived_from_the_schema():
         "userRoles",
         "me",
         "authStatus",
+        "users",
+        "userSummaryByEmail",
         "activeTenants",
         "userTenants",
         "tenantMembers",

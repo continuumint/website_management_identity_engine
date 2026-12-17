@@ -219,3 +219,42 @@ class UserAdminCreateInput(graphene.InputObjectType):
     password = graphene.String(required=True, description="初始密码（需满足密码策略）")
     tenant_id = graphene.ID(description="新账户加入的租户（仅平台管理员可传）")
     job_title = graphene.String(description="职位")
+
+
+# ---------------------------------------------------------------------------
+# Account list and summary (plan §8.1)
+# ---------------------------------------------------------------------------
+
+
+class UserFilterInput(graphene.InputObjectType):
+    status = UserStatusEnum()
+    search = graphene.String(description="匹配 username/email/displayName 的子串（大小写不敏感）")
+    tenant_id = graphene.ID(description="仅返回该租户的成员；仅平台管理员可用")
+    role = graphene.String(description="平台角色 code；匹配持有该角色的账户")
+
+
+class UserSummaryByEmailType(graphene.ObjectType):
+    id = graphene.ID(required=True)
+    username = graphene.String(required=True)
+    email = graphene.String()
+    display_name = graphene.String()
+    status = UserStatusEnum(required=True)
+
+    @staticmethod
+    def from_model(row: Optional[Dict[str, Any]]) -> Optional[Dict[str, Any]]:
+        if not row:
+            return None
+        return {
+            "id": str(row["id"]),
+            "username": row.get("username"),
+            "email": row.get("email"),
+            "display_name": row.get("display_name"),
+            "status": row.get("status"),
+        }
+
+
+class UserListConnectionType(graphene.ObjectType):
+    items = graphene.List(graphene.NonNull(UserType), required=True)
+    total = graphene.Int(required=True)
+    limit = graphene.Int(required=True)
+    offset = graphene.Int(required=True)

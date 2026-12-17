@@ -39,6 +39,12 @@ type Query {
   """检查当前 Token 是否有效（§10.4 API-AUTH-013）"""
   authStatus: AuthStatusType
 
+  """账户列表（plan §8.1）"""
+  users(filter: UserFilterInput, first: Int, after: Int): UserListConnectionType
+
+  """按邮箱查找账户摘要（仅平台管理员，plan §8.1）"""
+  userSummaryByEmail(email: String!): UserSummaryByEmailType
+
   """可选租户清单（plan §8.1，I-1.3）"""
   activeTenants(limit: Int, offset: Int): TenantListConnectionType
 
@@ -127,6 +133,34 @@ type AuthStatusType {
   isValid: Boolean!
   expiresAt: DateTime
   user: UserType
+}
+
+type UserListConnectionType {
+  items: [UserType!]!
+  total: Int!
+  limit: Int!
+  offset: Int!
+}
+
+input UserFilterInput {
+  status: UserStatusEnum
+
+  """匹配 username/email/displayName 的子串（大小写不敏感）"""
+  search: String
+
+  """仅返回该租户的成员；仅平台管理员可用"""
+  tenantId: ID
+
+  """平台角色 code；匹配持有该角色的账户"""
+  role: String
+}
+
+type UserSummaryByEmailType {
+  id: ID!
+  username: String!
+  email: String
+  displayName: String
+  status: UserStatusEnum!
 }
 
 """Page of ``activeTenants`` rows."""

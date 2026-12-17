@@ -47,11 +47,22 @@ from .queries.tenant_queries import (
     resolve_tenant_members,
     resolve_user_tenants,
 )
-from .queries.user_queries import resolve_auth_status, resolve_me
+from .queries.user_queries import (
+    resolve_auth_status,
+    resolve_me,
+    resolve_user_summary_by_email as resolve_user_summary_by_email_query,
+    resolve_users as resolve_users_query,
+)
 from .mutations.perm_mutations import PlatformRoleMutations
 from .types.auth import MfaTypeEnum
 from .types.auth_extras import AuthStatusType
-from .types.user import UserStatusEnum, UserType
+from .types.user import (
+    UserFilterInput,
+    UserListConnectionType,
+    UserStatusEnum,
+    UserSummaryByEmailType,
+    UserType,
+)
 from .types.tenant import (
     TenantListConnectionType,
     TenantMemberListConnectionType,
@@ -73,6 +84,18 @@ class Query(PlatformRoleQueries, graphene.ObjectType):
     auth_status = graphene.Field(
         AuthStatusType,
         description="检查当前 Token 是否有效（§10.4 API-AUTH-013）",
+    )
+    users = graphene.Field(
+        UserListConnectionType,
+        filter=graphene.Argument(UserFilterInput),
+        first=graphene.Int(),
+        after=graphene.Int(),
+        description="账户列表（plan §8.1）",
+    )
+    user_summary_by_email = graphene.Field(
+        UserSummaryByEmailType,
+        email=graphene.String(required=True),
+        description="按邮箱查找账户摘要（仅平台管理员，plan §8.1）",
     )
     active_tenants = graphene.Field(
         TenantListConnectionType,
@@ -100,6 +123,12 @@ class Query(PlatformRoleQueries, graphene.ObjectType):
 
     def resolve_auth_status(self, info: Any, **kwargs: Any) -> Any:
         return resolve_auth_status(info, **kwargs)
+
+    def resolve_users(self, info: Any, **kwargs: Any) -> Any:
+        return resolve_users_query(info, **kwargs)
+
+    def resolve_user_summary_by_email(self, info: Any, **kwargs: Any) -> Any:
+        return resolve_user_summary_by_email_query(info, **kwargs)
 
     def resolve_active_tenants(self, info: Any, **kwargs: Any) -> Any:
         return resolve_active_tenants(info, **kwargs)
