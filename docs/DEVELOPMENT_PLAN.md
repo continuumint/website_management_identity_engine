@@ -1,7 +1,9 @@
 # Website Management Identity Engine: Development Plan
 
-**Status:** Planning only; no code delivered. The analysis of the two reference projects is in [REFERENCE_ANALYSIS.md](./REFERENCE_ANALYSIS.md).  
-**Version:** 1.0 · **Date:** December 15, 2026  
+**Status:** Sign-in, MFA, sessions, tenant membership and administration are implemented. The local gateway and browser results in the [decision log](decisions.tsv) are not production acceptance. See the [delivery plan](../../DEVELOPMENT_PLAN.md) for pilot dependencies and [reference analysis](REFERENCE_ANALYSIS.md) for the porting rationale.
+
+**Version:** 1.1 · **Date:** December 23, 2026
+
 **Project:** `C:\Users\bibo7\gitrepo\continuumint\website_management_identity_engine`
 
 ## 1. Purpose
@@ -205,50 +207,51 @@ GraphQL names are in camelCase. Every mutation except `login`, `loginWithMfa` an
 
 ### 8.1 Queries
 
+The snapshot exports nine root queries. Six reference names — `checkPasswordStrength`, `user`, `userLogs`, `userMfaFactors`, `userSessions` and `userLoginHistory` — are not in the schema; `checkPasswordStrength` survives only as a name in `authorizer.py:65` (`ANONYMOUS_OPS`) and should be removed when the authorizer list is next touched.
+
 | Operation | Arguments | Caller |
 |---|---|---|
 | `me` | none | Any signed-in administrator; `null` without a token. `roles` lists the platform role codes of the account |
-| `authStatus` | none | Any signed-in administrator |
-| `checkPasswordStrength` | `password`, `username`, `emailPrefix` | No token needed |
-| `user` | `id` | Platform admin; a tenant admin for members of the selected tenant; everyone for their own id |
-| `users` | `filter`, `first`, `after` | Same as `user` |
-| `userSummaryByEmail` | `email` | Platform admin |
-| `userLogs` | `id`, `first`, `after` | Platform admin; the account's own owner |
-| `userMfaFactors` | none | Own account |
-| `userSessions` | `filter`, `limit` | Own account |
-| `userLoginHistory` | `filter`, `first`, `after` | Own account |
-| `activeTenants` | `limit`, `offset` | Platform admin: every registered tenant. Tenant admin: the tenants they belong to. Each row has `id`, `tenantName`, `isPrimary` |
-| `userTenants` | `userId`, `limit`, `offset` | Platform admin; own account |
-| `tenantMembers` | `tenantId`, `limit` (default 200), `offset` (default 0) | Platform admin; a tenant admin of that tenant |
-| `roles` | `filter`, `first`, `after` | Platform admin |
-| `userRoles` | `userId` | Platform admin |
+| `authStatus` | none | No token needed (listed in `ANONYMOUS_OPS`); signed-in administrator returns `{isValid, expiresAt, user}` |
+| `roles` | `filter: RoleFilterInput`, `first: Int`, `after: String` | Platform admin |
+| `userRoles` | `userId: ID!` | Platform admin |
+| `users` | `filter: UserFilterInput`, `first: Int`, `after: Int` | Platform admin; a tenant admin for members of the selected tenant; an account for its own id |
+| `userSummaryByEmail` | `email: String!` | Platform admin |
+| `activeTenants` | `limit: Int`, `offset: Int` | Platform admin: every registered tenant. Tenant admin: the tenants they belong to. Each row has `id`, `tenantName`, `isPrimary` |
+| `userTenants` | `userId: ID!`, `limit: Int`, `offset: Int` | Platform admin; the account named by `userId` |
+| `tenantMembers` | `tenantId: ID!`, `limit: Int` (default 200), `offset: Int` (default 0) | Platform admin; a tenant admin of that tenant |
 
 ### 8.2 Mutations
 
+The snapshot exports twenty-five root mutations. The reference's `switchActiveTenant` is not in the schema; tenant selection happens once per request in the authorizer. Every mutation in the table takes `idempotencyKey: ID!` except `login`, `loginWithMfa` and `refreshToken`. Argument types follow `schema_snapshot.graphql` (lines 230–end).
+
 | Operation | Arguments | Caller |
 |---|---|---|
-| `login` | `input: LoginInput` | No token needed |
-| `loginWithMfa` | `input: MfaLoginInput` | No token needed |
-| `refreshToken` | `refreshToken` | Whoever holds the refresh token |
-| `logout` | `sessionId`, optional | Own account. Without `sessionId`, the session named by the token's `sid` |
-| `logoutAll` | none | Own account |
-| `forceLogout` | `id` | Platform admin; a tenant admin within the limits of section 6 |
-| `updateUserProfile` | `input: UserProfileUpdateInput` | Own account |
-| `changePassword` | `input: ChangePasswordInput` | Own account |
-| `enableMfa`, `verifyMfa` | `input` | Own account |
-| `disableMfa` | `factorId` | Own account |
-| `createUser` | `input: UserAdminCreateInput` | Both admins, within the limits of section 6 |
-| `updateUserByAdmin` | `id`, `input: UserUpdateInput` | Same as `forceLogout` |
-| `enableUser`, `disableUser`, `unlockUser` | `id` | Same as `forceLogout` |
-| `adminResetPassword` | `id`, `newPassword` | Same as `forceLogout` |
-| `deleteUser` | `id` | Same as `forceLogout` |
-| `switchActiveTenant` | `tenantId` | Own account, for a membership it holds |
-| `registerTenant` | `partId`, `tenantName` | Platform admin |
-| `addUserToTenant` | `userId`, `tenantId` | Platform admin; a tenant admin only for the selected tenant |
-| `updateUserTenantStatus` | `input: UserTenantStatusUpdateInput` | Same as `addUserToTenant`. Status is ACTIVE or SUSPENDED |
-| `removeUserFromTenant` | `userId`, `tenantId` | Same as `addUserToTenant` |
-| `assignUserRole` | `userId`, `roleId` | Platform admin. The role must be `platform:super_admin` |
-| `revokeUserRole` | `userId`, `roleId` | Platform admin, not on the platform admin's own account |
+| `login` | `input: AuthLoginInput!` | No token needed |
+| `loginWithMfa` | `input: AuthMfaInput!` | No token needed |
+| `refreshToken` | `input: AuthRefreshInput!` | Whoever holds the refresh token |
+| `logout` | `idempotencyKey: ID!`, `sessionId: ID` (optional) | Own account. Without `sessionId`, the session named by the token's `sid` |
+| `logoutAll` | `idempotencyKey: ID!` | Own account |
+| `forceLogout` | `id: ID!`, `idempotencyKey: ID!` | Platform admin; a tenant admin within the limits of section 6 |
+| `enableMfa` | `idempotencyKey: ID!`, `input: MfaEnableInput!` | Own account |
+| `verifyMfa` | `idempotencyKey: ID!`, `input: MfaVerifyInput!` | Own account |
+| `disableMfa` | `idempotencyKey: ID!`, `input: MfaDisableInput!` | Own account |
+| `adminDisableMfa` | `factorId: ID!`, `id: ID!`, `idempotencyKey: ID!` | Platform admin: removes a factor of another account without its password |
+| `updateUserProfile` | `idempotencyKey: ID!`, `input: UserProfileUpdateInput!` | Own account |
+| `changePassword` | `idempotencyKey: ID!`, `input: ChangePasswordInput!` | Own account |
+| `createUser` | `idempotencyKey: ID!`, `input: UserAdminCreateInput!` | Both admins, within the limits of section 6 |
+| `updateUserByAdmin` | `id: ID!`, `idempotencyKey: ID!`, `input: UserUpdateInput!` | Same as `forceLogout` |
+| `enableUser` | `id: ID!`, `idempotencyKey: ID!` | Same as `forceLogout` |
+| `disableUser` | `id: ID!`, `idempotencyKey: ID!` | Same as `forceLogout` |
+| `unlockUser` | `id: ID!`, `idempotencyKey: ID!` | Same as `forceLogout` |
+| `adminResetPassword` | `id: ID!`, `idempotencyKey: ID!`, `newPassword: String!` | Same as `forceLogout` |
+| `deleteUser` | `id: ID!`, `idempotencyKey: ID!` | Same as `forceLogout` |
+| `assignUserRole` | `idempotencyKey: ID!`, `userId: ID!`, `roleId: ID!` | Platform admin. The role must be `platform:super_admin` |
+| `revokeUserRole` | `idempotencyKey: ID!`, `userId: ID!`, `roleId: ID!` | Platform admin, not on the platform admin's own account |
+| `registerTenant` | `idempotencyKey: ID!`, `partId: ID!`, `tenantName: String!` | Platform admin |
+| `addUserToTenant` | `idempotencyKey: ID!`, `userId: ID!`, `tenantId: ID!` | Platform admin; a tenant admin only for the selected tenant |
+| `updateUserTenantStatus` | `idempotencyKey: ID!`, `input: UserTenantStatusUpdateInput!` | Same as `addUserToTenant`. Status is ACTIVE or SUSPENDED |
+| `removeUserFromTenant` | `idempotencyKey: ID!`, `userId: ID!`, `tenantId: ID!` | Same as `addUserToTenant` |
 
 ### 8.3 Changes to ported operations and types
 
@@ -280,7 +283,7 @@ The issuer differs from the Banyan default so that a Banyan token is not accepte
 
 ## 10. Delivery packages
 
-Each package leaves the test suite of this project passing before the next one starts.
+These are Identity implementation phases, not the platform release phases. The [decision log](decisions.tsv) records 165 tests and nine gateway checks passing at I-1.4 on December 16. It later records X-1 token revocation through the gateway, X-2 Workbench sign-in and X-3 administration screens. Recheck X-4 on the target deployment; a revoked token is not the same test as a token from another issuer.
 
 ### Phase 0: the module runs
 
@@ -299,7 +302,7 @@ Each package leaves the test suite of this project passing before the next one s
 | I-1.3 Tenants and members | `tenant_tenant`, tenant registry, membership operations, member list, `scripts/purge_expired_records.py` | I-TEN-01, I-TEN-02, I-REG-01 |
 | I-1.4 Platform roles | `roles`, `userRoles`, `assignUserRole`, `revokeUserRole` | I-ADM-01 |
 
-At the end of phase 1 the schema snapshot is frozen as contract version 1.0 and the workbench checks its documents against it.
+The phase 1 snapshot was the initial contract. X-3 subsequently added `users` and `userSummaryByEmail`. Validate Workbench documents against the [current snapshot](../schema_snapshot.graphql), not the original query count.
 
 ### Phase 2: the other projects
 
@@ -308,7 +311,7 @@ At the end of phase 1 the schema snapshot is frozen as contract version 1.0 and 
 | X-1 | Engine | Section 11.1 | The engine suite passes with the changes; I-ENG-01 and I-ENG-02 |
 | X-2 | Workbench | Section 11.2 | I-WB-01 to I-WB-04 in a browser |
 | X-3 | Workbench | Section 11.3 | I-WB-05 to I-WB-07 in a browser |
-| X-4 | Gateway | Section 13, step 1 | A token from this project passes the gateway to the engine, and a token signed by Banyan is refused |
+| X-4 | Gateway | Identity bridge and module routes (§13) | A token from this project passes the gateway to the engine, and a token signed by Banyan is refused |
 
 ## 11. Changes in the other projects
 
@@ -394,35 +397,41 @@ Rows marked PostgreSQL run against the real database and the real Redis, not aga
 | I-WB-06 | Browser: a tenant admin adds an account on `/admin/members`; that account signs in and sees the tenant |
 | I-WB-07 | Browser: a tenant admin gets `permission-denied` on `/admin/tenants` and `/admin/platform-admins` |
 
+### 12.3 Evidence index
+
+Each row ID in §12.2 is proved by the test file named below. The path is absolute from the repository root. Cross-project rows (`I-ENG-*`, `I-WB-*`) are not tested in this project; they are tracked in `website_management_engine/docs/DEVELOPMENT_PLAN.md` and `website_management_workbench/docs/DEVELOPMENT_PLAN.md`.
+
+| Id | Test file |
+|---|---|
+| I-AUTH-01 | `C:/Users/bibo7/gitrepo/continuumint/website_management_identity_engine/website_management_identity_engine/tests/test_i_auth_01_login_wrong_password.py` |
+| I-AUTH-02 | `C:/Users/bibo7/gitrepo/continuumint/website_management_identity_engine/website_management_identity_engine/tests/test_i_auth_02_login_disabled.py` |
+| I-AUTH-03 | `C:/Users/bibo7/gitrepo/continuumint/website_management_identity_engine/website_management_identity_engine/tests/test_i_auth_03_account_lifecycle.py` (full account lifecycle, including audit rows) |
+| I-MFA-01 | `C:/Users/bibo7/gitrepo/continuumint/website_management_identity_engine/website_management_identity_engine/tests/test_i_mfa_01_enable_and_verify.py` |
+| I-MFA-02 | `C:/Users/bibo7/gitrepo/continuumint/website_management_identity_engine/website_management_identity_engine/tests/test_i_mfa_02_admin_disables_mfa.py` (platform admin removes another account's factor) |
+| I-SESS-01 | `C:/Users/bibo7/gitrepo/continuumint/website_management_identity_engine/website_management_identity_engine/tests/test_i_sess_01_session_lifecycle.py` |
+| I-SESS-02 | `C:/Users/bibo7/gitrepo/continuumint/website_management_identity_engine/website_management_identity_engine/tests/test_i_sess_02_session_checks.py` |
+| I-CTX-01 | `C:/Users/bibo7/gitrepo/continuumint/website_management_identity_engine/website_management_identity_engine/tests/test_i_ctx_01_claims.py` and `C:/Users/bibo7/gitrepo/continuumint/website_management_identity_engine/website_management_identity_engine/tests/test_context_from_verified_claims.py` |
+| I-TEN-01 | `C:/Users/bibo7/gitrepo/continuumint/website_management_identity_engine/website_management_identity_engine/tests/test_i_ten_01_tenant_access.py` |
+| I-TEN-02 | `C:/Users/bibo7/gitrepo/continuumint/website_management_identity_engine/website_management_identity_engine/tests/test_i_ten_02_member_isolation.py` |
+| I-REG-01 | `C:/Users/bibo7/gitrepo/continuumint/website_management_identity_engine/website_management_identity_engine/tests/test_i_reg_01_register_tenant.py` |
+| I-ADM-01 | `C:/Users/bibo7/gitrepo/continuumint/website_management_identity_engine/website_management_identity_engine/tests/test_i_adm_01_platform_roles.py` |
+| I-LOG-01 | `C:/Users/bibo7/gitrepo/continuumint/website_management_identity_engine/website_management_identity_engine/tests/test_i_auth_03_account_lifecycle.py` (audit assertions at lines 349–359) and `C:/Users/bibo7/gitrepo/continuumint/website_management_identity_engine/website_management_identity_engine/tests/test_i_adm_01_platform_roles.py` |
+| I-PURGE-01 | `C:/Users/bibo7/gitrepo/continuumint/website_management_identity_engine/website_management_identity_engine/tests/test_purge_expired_records_pg.py` (script `purge_expired_records.py` from package I-1.3) |
+| I-TBL-01 | `C:/Users/bibo7/gitrepo/continuumint/website_management_identity_engine/website_management_identity_engine/tests/test_tables_pg.py` (eleven tables and the platform role seed) |
+| I-USR-01 | `C:/Users/bibo7/gitrepo/continuumint/website_management_identity_engine/website_management_identity_engine/tests/test_users_and_user_summary.py` (plan §8.1 reads `users` and `userSummaryByEmail`) |
+| I-MEAS-01 | `C:/Users/bibo7/gitrepo/continuumint/website_management_identity_engine/website_management_identity_engine/tests/test_me_auth_status_pg.py` |
+| I-SNAP-01 | `C:/Users/bibo7/gitrepo/continuumint/website_management_identity_engine/website_management_identity_engine/tests/test_schema_snapshot.py` (I-0.1 snapshot equality) |
+| I-DISP-01 | `C:/Users/bibo7/gitrepo/continuumint/website_management_identity_engine/website_management_identity_engine/tests/test_dispatch_errors.py` |
+| I-TOKN-01 | `C:/Users/bibo7/gitrepo/continuumint/website_management_identity_engine/website_management_identity_engine/tests/test_token_refusals.py` (anonymous list of plan §6 and refusals as `AuthenticationError`) |
+| I-CFG-01 | `C:/Users/bibo7/gitrepo/continuumint/website_management_identity_engine/website_management_identity_engine/tests/test_config_pg.py` |
+| I-DEV-01 | `C:/Users/bibo7/gitrepo/continuumint/website_management_identity_engine/website_management_identity_engine/tests/test_dev_server_http.py` |
+| I-BRG-01 | `C:/Users/bibo7/gitrepo/continuumint/website_management_identity_engine/website_management_identity_engine/tests/test_gateway_bridge.py` |
+| I-BOOT-01 | `C:/Users/bibo7/gitrepo/continuumint/website_management_identity_engine/website_management_identity_engine/tests/integration/test_bootstrap_platform_admin_pg.py` (I-0.3 first platform admin) |
+
 ## 13. Owner steps before live use
 
-These steps are outside this folder. None is part of a delivery package.
-
-1. Register the module and the bridge in the gateway source, in `C:/Users/bibo7/gitrepo/silvaengine/silvaengine_gateway/silvaengine_gateway/`:
-   - In `app.py`, add to `_AUTH_BRIDGES` (line 68) the entry `"identity": {"middleware": "website_management_identity_engine.gateway_bridge:IdentityAuthorizerBridge"}`.
-   - Add `module_routes/website_management_identity_engine.yaml`:
-
-     ```yaml
-     name: website_management_identity_engine
-     package: website_management_identity_engine
-     transport: graphql
-     auth_bridge: identity
-     config_class: "website_management_identity_engine.handlers.config:Config"
-     config_init_style: kwargs
-     routes:
-       - path: "/{endpoint_id}/identity_graphql"
-         handler_type: graphql
-         dispatch: "website_management_identity_engine.main:dispatch_graphql"
-         methods: ["POST"]
-         auth: false
-     ```
-
-   - Add `!include module_routes/website_management_identity_engine.yaml` to `routes.yaml`.
-   - Set `auth_bridge: identity` in the engine's own module file, so that the engine also rejects tokens of signed-out sessions.
-   - Mount this folder into the gateway container as a module directory.
-   The YAML field names follow the gateway's `ModuleSpec`; unverified, confirm against `router_builder.py` before the edit.
-2. Put the same `jwt_secret` and `jwt_config` in the gateway setting and in this module's setting.
-3. Run `scripts/bootstrap_platform_admin.py` once on the server, with the password in the environment variable `WMI_ADMIN_PASSWORD` and never on the command line.
-4. Provide the PostgreSQL database and the Redis instance.
-5. Until step 1 is done, the gateway checks only the token signature for this platform's modules. In that state a signed-out session still passes, so do not open the platform to users before it.
-6. Reset the request context in the gateway's route handler. For a request without a token, the handler passes the `context` and `metadata` of a JSON body to the module unchanged (`silvaengine_gateway/router_builder.py:483-506`). The module drops both and accepts an identity only with a valid `proof`. A gateway change closes the hole at its source for every module.
+1. Follow the [gateway setup](../../docker-website-management-gateway/README.md). The [Identity](../../docker-website-management-gateway/addons/website_management_identity_engine.yaml) and [Engine](../../docker-website-management-gateway/addons/website_management_engine.yaml) routes already request `auth_bridge: identity`. Verify the running image loads `IdentityAuthorizerBridge` for both. Stop if it falls back to signature-only validation.
+2. Provision PostgreSQL and Redis, align the gateway and module token settings through the deployment secret store, and verify runtime permissions separately from migration and initialization privileges.
+3. Bootstrap the first platform administrator once with `scripts/bootstrap_platform_admin.py`. Supply `WMI_ADMIN_PASSWORD` through the environment, never a command argument.
+4. On an isolated stack, repeat the §12 scenarios and X-4. Confirm that the gateway discards untrusted request context and metadata, and that a disabled account, revoked session or removed membership cannot continue to use the protected scope.
+5. Record the image revision, route configuration, sanitized results and owner approval. Keep the deployment closed to users until the checks pass. Never point the integration fixtures at shared or production data.
