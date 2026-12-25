@@ -1,104 +1,95 @@
-# AGENTS.md — `website_management_identity_engine`
-> Shared baseline: see [CODING_STANDARDS.md](CODING_STANDARDS.md).
+# AGENTS.md: `website_management_identity_engine`
 
-> **Status banner — planning only.** This package was created 2026-12-15 and has not yet produced implementation code. Every guidance below is provisional; it will tighten as the implementation lands. Do not treat the layout or invariants below as committed contracts until the first executable acceptance scenario passes.
+Rules for people and coding agents changing this project. [CODING_STANDARDS.md](CODING_STANDARDS.md) is the shared baseline; this file adds what is specific to Identity.
 
-Guidance for AI coding agents and developers. The [development plan](docs/DEVELOPMENT_PLAN.md) (v1.0, 2026-12-15) is authoritative for scope, role model, and the porting plan. The [reference analysis](docs/REFERENCE_ANALYSIS.md) (2026-12-15) is authoritative for what to keep vs. drop from the Banyan `user_engine` and `perm_engine`. Companion packages are the [Engine](../website_management_engine/docs/DEVELOPMENT_PLAN.md), the [Agent](../website_management_agent_system/docs/DEVELOPMENT_PLAN.md), and the [Workbench](../website_management_workbench/docs/DEVELOPMENT_PLAN.md). Architecture v5 lives in [`project_drafts/multi_tenant_website_management/multi-tenant-website-management-architecture.md`](../project_drafts/multi_tenant_website_management/multi-tenant-website-management-architecture.md).
+| Read | For |
+|---|---|
+| [Development plan](docs/DEVELOPMENT_PLAN.md) | Roles, operations, token checks, tests and open work |
+| [Reference analysis](docs/REFERENCE_ANALYSIS.md) | Why code was kept or dropped when it was ported (dated record) |
+| [Decision log](docs/decisions.tsv) | What was delivered and verified, in order |
+| [Platform plan](../website_management_platform/docs/DEVELOPMENT_PLAN.md) | Cross-project status and launch gates |
 
-## What this repo is
+## What this project does
 
-Signs administrators in and decides which tenants each one may work in. **Two roles only:** platform admin and tenant admin. No other role exists in this project. The code is ported from the Banyan projects `user_engine` and `perm_engine`; what this platform does not use is left out.
+It signs administrators in and decides which tenants each one may enter. It runs as a module of the gateway and publishes one GraphQL route. It is implemented and runs locally; it is not approved for public use.
 
-- **Platform admin** — manages every tenant: creates tenants and accounts, names platform admins, opens any tenant.
-- **Tenant admin** — manages the tenants they belong to: accounts and members of each.
-- **No self-registration, no joining by request, no invitations.** An administrator creates every account.
-- **Sign-in:** email + password; a one-time MFA code when the account has one.
+There are two roles:
 
-## Setup
+| Role | May |
+|---|---|
+| Platform administrator | Manage every tenant, account and platform administrator |
+| Tenant administrator | Manage accounts and members of the tenants they belong to |
 
-**Not yet implemented.** The intended layout is captured below; once the implementation lands, the standard setup will be:
+An administrator creates every account. There is no self-registration, invitation or request to join.
 
-```bash
-pip install -e ".[dev]"
-python scripts/bootstrap_platform_admin.py    # one-time, names the first platform admin
+## Set up and test
+
+Use Python 3.12 or later. Some dependencies are private SilvaEngine packages, so install those first from the list in the [gateway's requirements](../docker-website-management-gateway/requirements-silvaengine.txt). Then:
+
+```sh
+pip install -e ".[postgresql,dev]"
+python -m pytest website_management_identity_engine/tests -q
 ```
 
-The dev extra will add pytest, the lint/format tooling, and database-test helpers matching the engine's two-suite pattern.
+The tests use a real PostgreSQL and Redis; nothing is mocked. They fail, rather than skip, if a variable is missing:
 
-## Testing
+| Variable | Value |
+|---|---|
+| `WMI_DATABASE_URL` | A disposable PostgreSQL database |
+| `WMI_REDIS_URL` | A disposable Redis database |
+| `WMI_JWT_SECRET` | A signing key for the tests |
+| `WMI_TEST_ALLOW_DATABASE` | The database's name, if it is not `wmi` |
 
-**Not yet implemented.** Once the implementation lands:
+> **The tests empty every Identity table.** They refuse any database except `wmi` and the one you name. The local stack's own database is called `wmi`, so running them against it deletes its accounts. Never run them against shared or production data.
 
-- **Offline suite** — `python -m pytest website_management_identity_engine/tests -q`. Manifest and schema surface, account/session/MFA state machines, RBAC matrix, role enum coverage, platform-admin boundary, tenant-admin boundary, per-request DB reads (no cache), schema-level allow-list, bridge module name, authorizer error taxonomy.
-- **Database suite** — `IWM_TEST_DATABASE_URL="postgresql+psycopg2://..." python -m pytest website_management_identity_engine/tests -q`. Additionally creates the runtime role with `NOSUPERUSER NOBYPASSRLS`, migrates to head, drives `identity_graphql` as that role for two tenants, races guarded writes from two independent worker processes, then cleans up.
+To run the module without the gateway, set the same three variables plus `WMI_INITIALIZE_TABLES=1`, then run `python -m website_management_identity_engine.dev_server`. It listens on port 3199 and accepts local connections only.
 
-**Acceptance scenario to land first** (mirrors the engine's wave-16 pattern):
-- `test_session_disabled_at_next_call` — a disabled account or signed-out session stops working at the next call, with no cache.
-- `test_tenant_admin_cannot_open_other_tenant` — a tenant admin calling `openTenant(tenant_uuid)` for a tenant they do not belong to is refused with `[IWM_FORBIDDEN]`.
-- `test_platform_admin_only_can_create_tenant` — the platform-admin-only mutations are denied to every tenant-admin principal.
-- `test_no_self_registration_paths` — no GraphQL surface accepts a self-registration, invitation acceptance, or join-by-request payload.
-
-## Layout (planned)
+## Layout
 
 ```text
 website_management_identity_engine/
-  docs/                                       # DEVELOPMENT_PLAN.md, REFERENCE_ANALYSIS.md
+  schema_snapshot.graphql         published schema, checked by a test
+  docs/
   scripts/
-    bootstrap_platform_admin.py
-    export_graphql_schema.py
-    purge_expired_records.py
+    bootstrap_platform_admin.py   creates the first administrator
+    export_graphql_schema.py      regenerates the schema snapshot
+    purge_expired_records.py      deletes old sessions, sign-in rows and replay keys
+    e2e_gateway.py                checks a running gateway
+    e2e_with_bootstrap.sh         creates a test administrator, then runs e2e_gateway.py
   website_management_identity_engine/
-    __init__.py
-    main.py                                   # IdentityEngine, identity_graphql, dispatch_graphql, deploy()
-    schema.py                                 # Query, Mutations, type_class
-    authorizer.py                             # token checking (plan §7)
-    gateway_bridge.py                         # IdentityAuthorizerBridge (loaded by the gateway)
-    models/postgresql/                        # SQLAlchemy models; file per entity
-    models/repositories/                      # dispatch.get_repo boundary
-    mutations/ queries/ types/                # guarded writes; tenant-scoped reads
-    utils/                                    # actors, errors, normalization, rls
-    tests/                                    # offline + database acceptance suites
-  schema_snapshot.graphql                     # pinned SDL; drift-tested
-  pyproject.toml
+    main.py  schema.py            module entry points and GraphQL root
+    authorizer.py                 checks every token
+    gateway_bridge.py             connects the authorizer to the gateway
+    dev_server.py                 local server
+    handlers/ loaders/ types/     configuration, account loading, GraphQL types
+    queries/ mutations/ models/   operations and SQL
+    utils/                        access rules, passwords, tokens and tables
+    tests/
 ```
 
-## Non-negotiable invariants
+## Rules you must not break
 
-These are non-negotiable **once the implementation lands.** They are listed here so that any code added now is shaped to satisfy them; a partial implementation is not a release.
+1. **Two roles only.** Adding a role changes the contract with the Engine and the Workbench.
+2. **Only administrators create accounts.** Do not add self-registration, invitations or requests to join, even behind a flag.
+3. **Never cache authorization.** Account status, session, role and membership are read from the database on every request, so that disabling an account or signing out works at once.
+4. **The bridge is the only way in.** The gateway loads `IdentityAuthorizerBridge`. The module accepts an identity only when the bridge's signed `proof` verifies.
+5. **Never take the tenant or caller from the request body or the token.** The tenant comes from the `Part-Id` header and must be one the caller may enter.
+6. **Check permissions in the operation.** The schema does not express who may call what. Use `is_platform_admin` and `is_tenant_admin`, and test the refusal.
+7. **A tenant administrator can never act on a platform administrator**, or on another tenant's members.
+8. **All failed sign-ins look the same.** An unknown email, a wrong password and a locked account return one message.
+9. **Tables are created at startup from SQL lists**, using the names in the plan. Do not touch the Engine's migrations.
+10. **Every administrator change writes an audit row** that names the operator.
 
-1. **Two roles only.** Platform admin and tenant admin. No other role exists in this project. Every role check is binary at the principal layer.
-2. **No self-service account creation.** Every account is created by an administrator. Self-registration, joining by request, and invitations are dropped — not stubbed, not gated by a feature flag, just absent from the GraphQL surface. Adding any of them back is a contract change.
-3. **No cache for auth state.** Account status, session, platform role, and membership are read from the database on every request. A disabled account or a signed-out session stops working at the next call.
-4. **Sealed session cookie.** The session cookie (`wb_session`, set by the workbench from the identity project's tokens) is httpOnly + secure + sameSite=lax; the domain/path are pinned to the operator origin. Cookie model decision belongs in plan §4.1; the cookie lives only on the workbench side, but the identity project is the source of truth.
-5. **Tenant id is the `Part-Id`.** A tenant is a gateway partition; its id is the `Part-Id` header sent with every request. Identity decisions are scoped by `partition_key = endpoint_id#part_id` to match the engine.
-6. **Engine migrations are not touched.** Tables in this project use the reference names but are created at startup from SQL lists, the way `user_engine` and `perm_engine` do. Do not extend or edit the engine's migration chain from this package.
-7. **Gateway bridge contract.** The gateway loads the authorizer by the fixed module name `IdentityAuthorizerBridge`. Adding a side channel that bypasses the bridge is a contract violation.
-8. **RBAC matrix is checked at the mutation, not the schema.** The GraphQL surface does not encode role restrictions; the resolver / guard does. Tests assert the guard, not the schema.
-9. **Tables start with `wms_` or the package's own prefix** and live on the same PostgreSQL database as the engine — separate schema, shared instance, distinct `NOSUPERUSER NOBYPASSRLS` runtime role.
+## When you change something
 
-## Implementation rules
+| Change | Also do |
+|---|---|
+| An operation or type | Run `python scripts/export_graphql_schema.py`. Update sections 8.1 and 8.2 of the plan. From the repository root, run `python website_management_platform/scripts/check_schema_drift.py`. |
+| An operation the Workbench uses | Update its [identity client](../website_management_workbench/src/server/identity.ts) and tests |
+| Claims, roles or the token | Update section 7 of the plan, and check the Engine's `utils/actors.py` and the Workbench's session code |
+| A table | Update section 5 of the plan and `test_tables_pg.py` |
+| Permissions | Test both the allowed caller and the refused one |
 
-**Porting from Banyan.**
-- Port the code for what this platform uses; drop the rest. `REFERENCE_ANALYSIS.md` §6 names the lines re-read for each finding. Do not bring Banyan's scoring, recommendation, or commercial eligibility surfaces.
-- The reference's table names are kept (`users`, `memberships`, `sessions`, `mfa_secrets`, `audit_log` etc., as captured in the analysis); the engine's migration chain is not edited.
-
-**Schema snapshot discipline.**
-- `schema_snapshot.graphql` is pinned at package commit. Drift test fails CI. The workbench re-mirrors against this snapshot for the identity routes it consumes (`me`, `activeTenants`, `login`, `loginWithMfa`, `refreshToken`, `logout`).
-
-**Errors.**
-- Typed errors in `utils/errors.py` with `[IWM_<CODE>]` messages. `[IWM_UNAUTHENTICATED]`, `[IWM_FORBIDDEN]`, `[IWM_IDENTITY_FORGERY]`, `[IWM_INVALID_TRANSITION]`, `[IWM_REVISION_CONFLICT]` are the canonical codes for now. Add new codes with a test, never silently.
-
-**Account lifecycle.**
-- An administrator creating an account for a tenant admin joins the new account to the selected tenant at once. A tenant admin cannot create a platform admin.
-- Disabling an account is reversible only by a platform admin (or, for a tenant admin's own tenant, by the tenant admin who owns the tenant).
-
-**MFA.**
-- One-time code path runs after email + password. The code lifetime and rotation rules come from `REFERENCE_ANALYSIS.md` and the Banyan reference; do not change them without recording a session bookmark and updating the workbench's `wb_mfa` cookie contract.
-
-## Working conventions
-
-- Follow `CODING_STANDARDS.md` for lint, format and CI; this file does not duplicate those rules.
-- Stage files by name; never `git add -A`.
-- Each wave that lands an identity contract must add a wave-16-style acceptance scenario under `tests/`. Fixture-only code does not certify.
-- Any new role or any new self-service path is a contract change that requires updating the workbench's `signedInGatewayClient()` consumer.
-- Until the first acceptance scenario is green, mark the package as "planning" in any release notes, OWNER_HANDOFF entries, and PR descriptions.
+- Do not copy Banyan features into this project unless the plan calls for them. The merchant concept in particular was removed on purpose.
+- Never print or log a password, token, one-time code or connection string.
+- Stage files by name; never use `git add -A`.

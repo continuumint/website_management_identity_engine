@@ -1,7 +1,14 @@
-# Reference analysis: user_engine and perm_engine
+# Reference analysis: `user_engine` and `perm_engine`
 
-**Date:** December 15, 2026  
-**Sources:** `C:/Users/bibo7/gitrepo/banyanos/user_engine`, `C:/Users/bibo7/gitrepo/banyanos/perm_engine` and the gateway source in `C:/Users/bibo7/gitrepo/silvaengine`. All three were read as code on that date. Nothing was run. Section 6 says which lines were re-read for each finding; the operation and table lists were compiled by read-only scouts.
+> **Dated record, December 15, 2026.** This analysis explains what was kept and dropped when Identity was ported from two Banyan projects. It describes those projects as they were on that date, before this project had any code. For how Identity works now, read the [development plan](DEVELOPMENT_PLAN.md).
+
+**Sources:** `banyanos/user_engine`, `banyanos/perm_engine` and the gateway source in `silvaengine`, all outside this repository. They were read as code; nothing was run. Section 6 shows which findings were checked a second time. The operation and table lists come from a single automated read.
+
+**In short:**
+
+- `user_engine` handles accounts, passwords, sessions and one-time codes. `perm_engine` checks tokens and permissions.
+- This platform needs only part of each. It takes sign-in, account administration, tenant membership, platform roles and the token check.
+- Two behaviors were changed on purpose: signing out ends access at once, and account status is never cached.
 
 ## 1. What the two projects are
 
@@ -137,7 +144,7 @@ All table definitions are in `utils/utils.py`.
 
 - A role row with an empty tenant column is a platform role. Three are seeded at startup: `platform:super_admin`, `platform:tenant_admin` and `platform:merchant_admin` (`utils/resource_seed.py`).
 - `is_admin` is true for an account that holds a platform role other than the last two (`authorizer.py:563-581`).
-- The gateway receives roles as objects with `role_id`, `name` and `tenant_id` (`authorizer.py:388-396`). The engine in this repository compares role names as strings (`utils/actors.py:311`), so behind this gateway every person is refused today.
+- The gateway receives roles as objects with `role_id`, `name` and `tenant_id` (`authorizer.py:388-396`). The engine in this repository compares role names as strings (`utils/actors.py:311`), so behind this gateway every person was refused at the time.
 - The first platform admin is inserted by a script that writes the role assignment directly to the database (`docker-banyanos-gateway/scripts/bootstrap_platform_admin.py:83-91`).
 - The permission matrix is read by the guards inside `perm_engine`. The engine in this repository has a fixed role matrix in code, so nothing here would read the matrix.
 
@@ -151,9 +158,9 @@ All table definitions are in `utils/utils.py`.
 
 ## 6. Findings in the reference code
 
-"Re-read" in the last column means the cited lines were read again directly for this analysis. Other rows come from the scouts' reads.
+"Re-read" means that the cited lines were read a second time for this analysis. "Single read" means that they were not.
 
-| Finding | Where | Consequence for the port | Last column |
+| Finding | Where | Consequence for the port | How checked |
 |---|---|---|---|
 | The token check looks at the account status only. A token stays valid until it expires after `logout`, `logoutAll` or `forceLogout` | `perm_engine/authorizer.py:283-346` | The port adds a session check on every request | Re-read |
 | Account status and tenant activity are cached for 60 seconds | `perm_engine/authorizer.py:43-47`, `79-96` | Disabling an account can take up to 60 seconds. The port uses no cache | Re-read |
@@ -164,9 +171,9 @@ All table definitions are in `utils/utils.py`.
 | There is no query that lists the members of a tenant and no operation that removes one; the remove helper refuses a primary membership | `user_engine/models/corp.py:739-749` | Both are added | Re-read |
 | `CreateCorp` lets any signed-in caller through, though its docstring says administrator | `user_engine/mutations/corp_mutations.py:125-143` | Dropped with company teams | Re-read |
 | `whyDeny` returns one fixed answer, and `generateComplianceReport` is not implemented | `perm_engine/queries/perm_queries.py:1326-1338`, `perm_engine/tests/unit/test_perm_module.py:1103` | Both dropped | Re-read |
-| The deployment manifest lists 12 queries and 41 mutations; the schema has 22 and 56 | `user_engine/main.py:43-120` | The port derives the manifest from the schema, as the engine here does | Scouts' read |
-| Unit tests replace the database with mocks; real PostgreSQL runs only in the integration tests | `user_engine/tests/conftest.py:78-87` | The sign-in, session, membership and token checks of the port are tested on real PostgreSQL | Scouts' read |
-| Tables are created at startup from lists of SQL statements, not by versioned migrations | `perm_engine/utils/utils.py:766-772`, `user_engine/utils/utils.py` | Kept, because the user chose porting | Scouts' read |
+| The deployment manifest lists 12 queries and 41 mutations; the schema has 22 and 56 | `user_engine/main.py:43-120` | The port derives the manifest from the schema, as the engine here does | Single read |
+| Unit tests replace the database with mocks; real PostgreSQL runs only in the integration tests | `user_engine/tests/conftest.py:78-87` | The sign-in, session, membership and token checks of the port are tested on real PostgreSQL | Single read |
+| Tables are created at startup from lists of SQL statements, not by versioned migrations | `perm_engine/utils/utils.py:766-772`, `user_engine/utils/utils.py` | Kept, because the user chose porting | Single read |
 | `captchaToken` on the sign-in input is never read | `user_engine/types/auth.py:278` | Removed from the input | Field re-read, use not re-read |
 | The gateway bridge loads the authorizer under the fixed module name `perm_engine` | `silvaengine_gateway/auth/middleware.py:157-176` | This platform ships its own bridge and registers it in the gateway | Re-read |
 
