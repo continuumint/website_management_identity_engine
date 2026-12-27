@@ -1,8 +1,33 @@
 # Identity development plan
 
+## Consolidated platform alignment
+
+This plan covers Identity. The [platform plan](https://github.com/continuumint/website_management_platform/blob/main/docs/DEVELOPMENT_PLAN.md) defines cross-project scope and release decisions; the [phase tracker](https://github.com/continuumint/website_management_platform/blob/main/docs/PHASE_TASKS.md) records progress. The [decision log](decisions.tsv) preserves the implementation history.
+
+### Ownership and boundaries
+
+Identity authenticates people, verifies session and membership on every protected request, and supplies trusted actor context through the gateway. A platform administrator may manage tenant grants; a tenant administrator may manage site settings only within granted scope. Identity supplies role/action authorization; Website Engine owns versioned feature grants and site policy. Neither a tenant grant nor a session authorizes Marketing contacts, release approval or provider execution.
+
+The operator assistant acts on behalf of the signed-in person, never as a platform administrator. Its tasks and tool calls must revalidate membership and capability after revocation. Public visitor sessions are separate and cannot use Identity operator credentials.
+
+| Phase | Identity work | Acceptance and dependencies |
+|---|---|---|
+| 0 | Agree role/action matrix with Engine, Gateway and Workbench; pin claims and service principal contracts. Keep existing two-role model unless a reviewed contract change is approved. | P0-01/02/05/06; positive and denied fixtures for platform admin, tenant admin, member and service principal. |
+| 1 | Verify sign-in/MFA, refresh, logout, account disablement and membership removal through the deployed bridge. Test two tenants and foreign tokens against restricted runtime roles. | T1-02, P1-01, TEN-01–03: next request denied after revocation, no cross-tenant enumeration. |
+| 2–6 | Maintain action boundaries for ad, editorial, release, locale and cutover reviewers. Do not equate feature enablement with approval. | Each owning service rejects stale or unauthorized decisions; synchronize schema consumers on changes. |
+| 7 | Verify operator assistant identity propagation, task ownership and revocation on stream resume. No service credential may impersonate a human. | T7-06/12, P7-02/04: foreign tasks and revoked actors denied. |
+| 8 | Supply scoped social reviewer identity; no agent approval or implied account access. | SOC-04; social provider independently checks destination authorization. |
+
+### Implementation and verification
+
+1. Review the published schema and token/bridge sections below before changing claims. Never trust a caller-supplied actor or treat `Part-Id` as a grant.
+2. Update Identity schema snapshot and the Engine/Workbench consumers together. Test both allowed actions and refusals under real gateway routing.
+3. Use disposable PostgreSQL and Redis for integration tests. Identity fixtures truncate tables; never point them at a shared stack. Record commit, schema digest, commands and sanitized results.
+4. If role evidence is missing or the bridge cannot validate the current session, fail closed. Restore access only after correcting the source of authorization; do not fall back to signature-only validation.
+
 **Status:** implemented and tested locally; not approved for public use · **Version:** 1.2 · **Updated:** 2026-12-25
 
-This plan defines who may sign in, what each administrator may do and how every request is checked. For platform status and shared terms, see the [delivery plan](../../website_management_platform/docs/DEVELOPMENT_PLAN.md).
+This plan defines who may sign in, what each administrator may do and how every request is checked.
 
 | You want to… | Go to |
 |---|---|
@@ -29,7 +54,15 @@ This project signs administrators in and decides which tenants each one may work
 - A **platform admin** manages every tenant: creates tenants and accounts, names platform admins and opens any tenant.
 - A **tenant admin** manages the accounts and members of the tenants they belong to.
 
-The code is ported from the Banyan projects `user_engine` and `perm_engine`. The [reference analysis](REFERENCE_ANALYSIS.md) explains the choices. What this platform does not use is left out.
+### Porting decisions
+
+| Reference | Keep | Change or exclude |
+|---|---|---|
+| Banyan `user_engine` | Accounts, password history, lockout, MFA, sessions, membership, administrator actions, audit and idempotency | Return available factors during MFA. Bind logout to the caller's session. Support listing and removing members. Omit self-registration, invitations, merchant onboarding and company teams. |
+| Banyan `perm_engine` | Role assignments and token verification | Use only platform and tenant administrator roles. Remove cached authorization and unused compliance operations. Recheck the session, account and selected membership on every request instead of trusting a tenant in a token. |
+| Gateway and storage | Startup SQL lists, PostgreSQL-backed tests and a gateway authorizer | Register this project's bridge rather than the reference module. Derive the operation manifest from the schema to prevent drift. Do not reuse Website Engine migrations. |
+
+Verify with two tenants: change membership, sign out and disable an account in separate cases. The next protected request must be denied without waiting for token expiry. A successful login alone is not evidence that the bridge enforces revocation.
 
 The other projects keep their own plans: the [engine](../../website_management_engine/docs/DEVELOPMENT_PLAN.md) and the [workbench](../../website_management_workbench/docs/DEVELOPMENT_PLAN.md). Section 11 records the changes made in each. The [agent system](../../website_management_agent_system/docs/DEVELOPMENT_PLAN.md) is not changed by this plan; its credentials stay on the test-harness path.
 
@@ -54,7 +87,6 @@ The other projects keep their own plans: the [engine](../../website_management_e
 website_management_identity_engine/
   docs/
     DEVELOPMENT_PLAN.md
-    REFERENCE_ANALYSIS.md
     decisions.tsv             what was delivered and verified, in order
   pyproject.toml
   schema_snapshot.graphql

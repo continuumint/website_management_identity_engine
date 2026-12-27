@@ -5,9 +5,9 @@ Rules for people and coding agents changing this project. [CODING_STANDARDS.md](
 | Read | For |
 |---|---|
 | [Development plan](docs/DEVELOPMENT_PLAN.md) | Roles, operations, token checks, tests and open work |
-| [Reference analysis](docs/REFERENCE_ANALYSIS.md) | Why code was kept or dropped when it was ported (dated record) |
+| [Porting decisions](docs/DEVELOPMENT_PLAN.md#porting-decisions) | What was kept, changed or excluded from the reference engines |
 | [Decision log](docs/decisions.tsv) | What was delivered and verified, in order |
-| [Platform plan](../website_management_platform/docs/DEVELOPMENT_PLAN.md) | Cross-project status and launch gates |
+| [Platform plan](https://github.com/continuumint/website_management_platform/blob/main/docs/DEVELOPMENT_PLAN.md) | Cross-project status and launch gates |
 
 ## What this project does
 
