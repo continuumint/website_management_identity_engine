@@ -16,21 +16,29 @@ from __future__ import annotations
 import json
 import os
 import sys
-import time
 import uuid
 from typing import Any, Dict, Optional, Tuple
-from urllib.error import HTTPError, URLError
+from urllib.error import HTTPError
 from urllib.request import Request, urlopen
 
 GATEWAY = os.environ.get("GATEWAY_URL", "http://127.0.0.1:8000")
 ENDPOINT = os.environ.get("WMI_ENDPOINT_ID", "wmi-local")
 ROUTE = f"{GATEWAY}/{ENDPOINT}/identity_graphql"
 PART_ID = "00000000-0000-0000-0000-000000000000"
+# A second synthetic tenant partition, distinct from the platform one.
+# The acceptance run uses this to prove two-tenant isolation.
+PART_TENANT_A = os.environ.get("WMI_PART_TENANT_A", "31e42144-1c5a-4174-9dd2-02e8d215e25e")
+PART_TENANT_B = os.environ.get("WMI_PART_TENANT_B", "00000000-0000-0000-0000-0000000000b1")
 
 # Admin credentials seeded for the e2e run. The bootstrap script refuses
 # anything that fails the password rules; this string does not.
 ADMIN_EMAIL = os.environ.get("WMI_E2E_ADMIN_EMAIL", "e2e-admin@example.test")
 ADMIN_PASSWORD = os.environ.get("WMI_E2E_ADMIN_PASSWORD", "EndToEnd-Test-Pass-2026!")
+
+# A second synthetic account on PART_TENANT_B. The bootstrap creates one
+# when the seed script has run; if missing, related checks are skipped.
+TENANT_B_EMAIL = os.environ.get("WMI_E2E_TENANT_B_EMAIL", "phase1-tenant-b@example.test")
+TENANT_B_PASSWORD = os.environ.get("WMI_E2E_TENANT_B_PASSWORD", "EndToEnd-Tenant-B-2026!")
 
 fails = 0
 skips = 0
@@ -41,6 +49,7 @@ def gql(
     variables: Optional[Dict[str, Any]] = None,
     token: Optional[str] = None,
     part_id: Optional[str] = PART_ID,
+    gateway_override: Optional[str] = None,
 ) -> Dict[str, Any]:
     body = json.dumps({"query": query, "variables": variables or {}}).encode()
     headers = {"Content-Type": "application/json"}
@@ -48,7 +57,8 @@ def gql(
         headers["Authorization"] = f"Bearer {token}"
     if part_id:
         headers["Part-Id"] = part_id
-    req = Request(ROUTE, data=body, headers=headers, method="POST")
+    base = gateway_override or f"{GATEWAY}/{ENDPOINT}/identity_graphql"
+    req = Request(base, data=body, headers=headers, method="POST")
     if os.environ.get("E2E_DEBUG"):
         print(f"[DEBUG] {body.decode()[:200]}", file=sys.stderr)
     try:
@@ -80,12 +90,12 @@ def http_get(url: str) -> Tuple[int, str]:
         return e.code, e.read().decode("utf-8", "replace")
 
 
-def login(email: str, password: str) -> Dict[str, Any]:
+def login(email: str, password: str, part_id: Optional[str] = PART_ID) -> Dict[str, Any]:
     res = gql(
         "mutation Login($i: AuthLoginInput!) { login(input: $i) { authToken refreshToken expiresIn requiresMfa user { id username email roles } } }",
         {"i": {"email": email, "password": password}},
         token=None,
-        part_id=PART_ID,
+        part_id=part_id,
     )
     if res.get("errors"):
         raise RuntimeError(f"login errors: {json.dumps(res['errors'])}")
@@ -147,6 +157,39 @@ def main() -> int:
            "platform:super_admin" in (me.get("roles") or []),
            f"roles={me.get('roles')}")
 
+    # --- foreign token rejected (GW-C1 + TEN-01)
+    res = gql("{ me { id } }", token="not.a.valid.jwt")
+    err = res.get("errors") or []
+    expect("I-TEN-01 foreign token rejected", bool(err),
+           f"errors={len(err)} first={err[0].get('message') if err else None}")
+
+    # --- forged partition rejected (TEN-01): send a syntactically-valid
+    # token but claim a partition the account does not belong to. The
+    # login mutation is unauthenticated, but once we have a token from
+    # another tenant, a query against a foreign partition must fail.
+    res = gql(
+        "{ me { id email } }",
+        token=token,
+        part_id=PART_TENANT_B,
+    )
+    me_b = res.get("data", {}).get("me") or {}
+    err = res.get("errors") or []
+    expect("I-TEN-01 forged partition refused",
+           me_b.get("email") is None or bool(err),
+           f"me on foreign partition={json.dumps(me_b)}, errors={len(err)}")
+
+    # --- two-tenant isolation (GW-C3): the platform admin on partition A
+    # cannot read accounts on partition B without an explicit grant.
+    res = gql(
+        "{ accounts(filter: { tenantId: \"%s\" }) { id username email } }"
+        % PART_TENANT_B,
+        token=token,
+    )
+    accounts_b = res.get("data", {}).get("accounts") or []
+    expect("I-TEN-02 cross-tenant list filtered",
+           len(accounts_b) == 0,
+           f"foreign accounts visible: {len(accounts_b)}")
+
     # --- sign-out terminates the session (I-SESS-01)
     import uuid as _uuid
     res = gql(
@@ -158,10 +201,10 @@ def main() -> int:
     expect("I-SESS-01 logout completes", logout_data is None or logout_data is True,
            f"logout={logout_data}, errors={res.get('errors')}")
 
-    # --- token no longer works after logout
+    # --- token no longer works after logout (UI-02 + GW-C1)
     res = gql("{ me { id } }", token=token)
     err = res.get("errors") or []
-    expect("I-SESS-01 logged-out token fails",
+    expect("I-UI-02 logged-out token fails",
            bool(err) or (res.get("data", {}).get("me") is None),
            f"errors={len(err)}")
 
